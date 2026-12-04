@@ -989,6 +989,7 @@ async function fetchCinejoyProvider(env, provider, type, id, season, episode, me
 
 function cinejoyToResult(env, provider, result) {
   const streams = (result && result.data && result.data.stream) || [];
+  const viaOrigin = !/^polaris$/i.test(String(provider.name || ''));
   const sources = [];
   const subtitles = [];
   for (const s of streams) {
@@ -1002,6 +1003,9 @@ function cinejoyToResult(env, provider, result) {
         origin: cinejoyOrigin(env),
         lang: null,
         dub: null,
+        // Cloudflare can't reach Light/Nebula/Sirius — route via the Vercel
+        // origin proxy. Polaris works from CF, so it keeps the Worker path.
+        proxy: viaOrigin ? 'origin' : null,
         // The cinejoy HLS CDN is not reliably reachable from Cloudflare egress
         // (probe/verify fail even though the stream plays for clients). The API
         // verdict is authoritative here; skip the CDN startability checks.

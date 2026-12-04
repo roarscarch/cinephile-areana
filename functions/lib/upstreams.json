@@ -53,11 +53,23 @@
       "origin": "https://cinejoy.pk",
       "providers": [
         {
+          "name": "light",
+          "slug": "Light"
+        },
+        {
+          "name": "nebula",
+          "slug": "Nebula"
+        },
+        {
+          "name": "sirius",
+          "slug": "Sirius"
+        },
+        {
           "name": "polaris",
           "slug": "Polaris"
         }
       ],
-      "_note": "api.wing.st /servers lists Light, Nebula, Sirius, Polaris (all resolve). Only Polaris survives datacenter egress \u2014 Light/Sirius 404 and Nebula redirect-loops from Cloudflare/Vercel, so they stay out until that changes."
+      "_note": "All four api.wing.st servers resolve. Polaris plays through the Cloudflare Worker; Light/Nebula/Sirius block Cloudflare egress (404 / redirect loop) but allow AWS, so their sources are marked proxy:'origin' and ride the Vercel /play route (ref=cinejoy.pk gate)."
     },
     "vidcore": {
       "api": "https://vidcore.io",

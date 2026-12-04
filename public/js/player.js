@@ -30,6 +30,16 @@ const Player = (() => {
       : 'https://cinephile-play.cinephilia-areana.workers.dev'
   )).replace(/\/$/, '');
 
+  // Some upstream CDNs (cinejoy's Light/Nebula/Sirius) reject Cloudflare
+  // egress but serve AWS fine, so their sources are flagged proxy:'origin' —
+  // they ride the app's own Node /play (Vercel) instead of the Worker. On the
+  // Cloudflare Pages mirror that Node proxy lives on the Vercel canonical
+  // domain; on Vercel/localhost it is same-origin.
+  const ORIGIN_PROXY_FALLBACK = 'https://cinephilia.in';
+  function originProxyBase() {
+    return /\.pages\.dev$/i.test(location.hostname) ? ORIGIN_PROXY_FALLBACK : '';
+  }
+
   // Subtitle cue sizes (applied as video classes, see style.css ::cue rules).
   const SUB_SIZES = ['S', 'M', 'L', 'XL'];
 
@@ -67,6 +77,15 @@ const Player = (() => {
     // them directly. /play only proxies absolute http(s) URLs and would 400.
     if (url.startsWith('/')) return url;
     if (isDirect(url, src)) return url;
+    // Origin-proxied sources (cinejoy Light/Nebula/Sirius) must NOT use the
+    // Worker — its Cloudflare egress is rejected by those CDNs. Route through
+    // the Node /play (Vercel locally / same-origin) instead.
+    if (src && src.proxy === 'origin') {
+      const oParams = new URLSearchParams({ ref: referer || 'https://cinejoy.pk/' });
+      if (origin) oParams.set('origin', origin);
+      oParams.set('url', url);
+      return `${originProxyBase()}/play?${oParams.toString()}`;
+    }
     // Server-issued signed URL (from /sources): proves to the Worker this
     // request came from our player. Falls back to unsigned below.
     if (src && src.play) return src.play;

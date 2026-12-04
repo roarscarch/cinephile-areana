@@ -1017,6 +1017,9 @@ async function fetchCinejoyProvider(provider, type, id, season, episode, meta) {
 
 function cinejoyToResult(provider, result) {
   const streams = (result && result.data && result.data.stream) || [];
+  // Polaris is reachable through the Cloudflare Worker; the other three CDNs
+  // reject CF egress, so their playback must ride the origin (Vercel) proxy.
+  const viaOrigin = !/^polaris$/i.test(String(provider.name || ''));
   const sources = [];
   const subtitles = [];
   for (const s of streams) {
@@ -1030,6 +1033,7 @@ function cinejoyToResult(provider, result) {
         origin: cinejoyOrigin(),
         lang: null,
         dub: null,
+        proxy: viaOrigin ? 'origin' : null,
       });
     }
     for (const c of (s && s.captions) || []) {

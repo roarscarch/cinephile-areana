@@ -214,7 +214,13 @@ module.exports = function streamRoutes() {
     // mode); otherwise a plain redirect (local dev / pre-key deploys).
     // Local dev / VPS leave PLAY_PROXY_BASE unset and proxy as before.
     const proxyBase = (process.env.PLAY_PROXY_BASE || '').replace(/\/$/, '');
-    if (proxyBase) {
+    // Cinejoy's Light/Nebula/Sirius CDNs reject Cloudflare egress (404 /
+    // redirect loop) but serve AWS/Vercel fine, so their requests must be
+    // proxied HERE instead of redirected to the Worker. Scope the bypass to
+    // cinejoy-referer requests only — everything else keeps the zero-Fast-
+    // Origin-Transfer redirect.
+    const cinejoyProxy = /^https?:\/\/(www\.)?cinejoy\.pk\/?$/i.test(String(req.query.ref || ''));
+    if (proxyBase && !cinejoyProxy) {
       const { url, ref, origin } = req.query;
       const signed =
         url && signPlayUrl && signPlayUrl({ url, referer: ref, origin });
