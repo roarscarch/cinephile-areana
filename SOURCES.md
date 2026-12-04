@@ -14,8 +14,8 @@ and go dark constantly. Everything here can change overnight.
   the player's own JavaScript (or public reverse-engineering repos) and then
   calling the same endpoints it does.
 - Routing lives in [`config/upstreams.json`](config/upstreams.json) — a
-  `families` table (`peachify`, `vidnest`, `meowtv`, `byse`, `vidcore`;
-  `cinejoy` is present but disabled — see below) consumed by the
+  `families` table (`peachify`, `vidnest`, `meowtv`, `byse`, `cinejoy`,
+  `vidcore`, `hexa`) consumed by the
   resolver (`src/services/extractor.js`) and mirrored for the edge
   (`functions/lib/extractor.js`).
 - Anime is a **separate catalog**: [AniList](https://anilist.co) metadata +
@@ -143,33 +143,44 @@ Useful greppable strings that have paid off:
   accepted. The blocker is upstream: movies return **502** from their origin and
   TV returns **NO_STREAM** on every server. Not integrated; revisit if it heals.
 
-### Hexa — `theemoviedb.hexa.su` ⏸ protocol works, catalog empty
+### Cinejoy — `api.wing.st` ✅ added (4 servers, live-discovered)
 
-- Chain: `POST cap.hexa.su/{id}/challenge` → `enc-dec.app/api/enc-hexa` →
-  `POST .../redeem` → `GET theemoviedb.hexa.su/api/tmdb/{type}/{id}/images` with
-  `X-Cap-Token` + a random 32-byte hex `X-Api-Key` → `dec-hexa` with the same key.
-- Every title answered `{"code":"500","error":"no sources found"}` — their
-  backend is dry. Not integrated.
-
-### Cinejoy — `api.wing.st` ⚠️ resolves, disabled (CDN blocks our proxy)
-
-- Flow: `GET /servers` (registry of embed servers) → `GET
+- Flow: `GET /servers` (live lineup) → `GET
   enc-dec.app/api/enc-cinejoy?url={cinejoy-api-url}` → `POST /g` (octet-stream)
   → `POST enc-dec.app/api/dec-cinejoy {text, state}` →
   `{ data: { stream: [{ type:'hls', playlist, captions:[{url,language}] }] } }`.
 - The upstream URL needs **title + year + imdb + tmdb + server** (TMDB metadata),
   so the resolver fetches that once (cached) before racing the servers.
-- Servers: `secret`, `Nebula`, `Lisbon`, `Solara`, `Athens`. In practice
-  `Nebula` (and sometimes `secret`) carry titles; the rest are content-gated —
-  exactly what the race + dead-marks are for.
-- Streams are HLS on `lightspeed.st` / `*.bright67.online` with VTT captions,
-  Referer-gated to `https://cinejoy.pk/`.
-- **Why it is disabled:** the HLS CDN answers our normal requests fine, but
-  returns a `/dontscrape/…` **redirect loop** to Cloudflare Worker egress — so
-  the shared `/play` proxy (used by both Vercel and Pages deployments) gets a
-  502 and playback fails. A source that resolves but cannot play is worse than
-  none, so `providers` is left empty in config. Re-enable by restoring the
-  server list once the CDN stops blocking datacenter/proxy IPs.
+- **Servers are discovered** from `/servers` (Light, Nebula, Sirius, Polaris …)
+  and cached 10 min; `config/upstreams.json` is only the offline fallback. A new
+  or renamed server appears/plays with no code or config change.
+- Egress split (verified with a Vercel preview vs the Worker): **Polaris** plays
+  through the Cloudflare Worker (free egress); **Light/Nebula/Sirius** reject
+  Cloudflare (404 / redirect loop) but serve AWS, so their sources are tagged
+  `proxy:'origin'` and ride the Vercel Node `/play` (the Pages mirror borrows
+  `cinephilia.in` cross-origin). Streams are HLS on `lightspeed.st` /
+  `*.bright67.online` / `*.ferb.st` / `*.cursed.st`, Referer-gated to
+  `https://cinejoy.pk/`.
+
+### Hexa — `hexa.su` ✅ added (2026-12)
+
+- TMDB-keyed. Flow: `POST cap.hexa.su/{siteKey}/challenge` → `POST
+  enc-dec.app/api/enc-hexa` → `POST cap.hexa.su/{siteKey}/redeem` → cap token
+  (valid ~20 invocations, cached 4 min) → `GET
+  theemoviedb.hexa.su/api/tmdb/{movie/{id}|tv/{id}/season/{s}/episode/{e}}/images`
+  with `X-Cap-Token` + a random 32-byte hex `X-Api-Key` + `X-Fingerprint-Lite`
+  → `POST dec-hexa {text,key}` → `{ sources: [{ server, url }] }`.
+- **One call returns every server** (`alpha`, `charlie`, `delta`, `echo`), so a
+  resolve yields the whole failover list — the player advances through them
+  automatically. HLS on `*.dragonballzfans.xyz`.
+- Egress quirk: the CDN serves **Cloudflare** (Worker) but answers **400 to
+  AWS/Vercel**. Hexa is a Server-Side-Only source: its sources carry
+  `skipProbe`/`skipVerify` so the Node race doesn't reject them, and playback
+  rides the Cloudflare Worker like everything else.
+- Discovery notes: `enc-hexa`/`dec-hexa` are online (see
+  `enc-dec.app/status`); the catalog was empty in the earlier build and has
+  since come back. The `siteKey`/`fingerprint` live in config so a rotation is
+  a one-line edit.
 
 ### Vidcore — `vidcore.io` ✅ added
 
@@ -204,16 +215,18 @@ Useful greppable strings that have paid off:
 
 | Candidate | Endpoint | Verdict |
 |---|---|---|
-| **Vidlink** | `vidlink.pro/api/b/{type}/{enc}` | Works (MP4 qualities) but the CDN (`bcdn.hakunaymatata.com`) answered **429** for every stream from our network — could not verify playback, so not shipped. |
-| **Videasy** | `api.wecollege.net/{server}/sources` | 18 servers incl. 4K, but `api.wecollege.net` returns a **Cloudflare challenge (403)** to our IP; blocked. |
-| **Vidfast** | `vidfast.vc` | Two-stage `enc-vidfast` + CSRF token handshake — viable but heavy; deferred. |
-| **Vidup** | `vidup.to` | Same two-stage design as Vidfast — deferred. |
+| **Vidlink** | `vidlink.pro/api/b/{type}/{enc}` | API is fine (MP4 360/480/1080/2160 + 16 VTTs) but the CDN (`bcdn.hakunaymatata.com`) returns **429** for every quality from residential, AWS **and** the Worker — not shipped. |
+| **Videasy** | `api.wecollege.net/{server}/sources` | 18 servers incl. 4K, but `api.wecollege.net` returns a **Cloudflare JS challenge (403)** from residential and AWS alike; blocked. |
+| **Vidfast** | `vidfast.vc` | Same platform as vidcore; page/token fine but the bootstrap POST 404s (`enc-dec` reports `dec-vidfast` **down**) — dead until enc-dec re-cracks it. |
+| **Vidup** | `vidup.to` | Same two-stage design as Vidfast; tracks the same broken bootstrap. |
 | **Cinesrc** | `cinesrc.st` | Alive but heavy: 2-stage PoW challenges + Next.js `Next-Action` server actions + per-request bootstrap cookies; all challenge-solving rides `enc-dec.app` (`enc-cinesrc` + `solve_stage1/2`). Viable, deferred until a source gap justifies the CPU cost. |
 | **Flixcloud** | `flixcloud.cc/e/{token}` | Embed-hoster decryptor (used by reanime.to, 1anime.app), not a TMDB-keyed catalog — no id-based lookup, so it can't join the race. |
 | **Abyss** | `playhydrax.com/?v={contentId}` | Needs a site-specific content id (no TMDB lookup) — same blocker as OneTouchTV. |
 | **Rapidshare** | (yflix embeds) | Pure decryptor (`dec-rapid`) for `yflix.to`/`1movies` embed URLs — only useful behind the yflix database flow (below), which stays deferred. |
 | **4KHDHub** (integrated for downloads) | `4khdhub.one` (domain rotates via phisher98/TVVVV domains.json) | Real 2160p/1080p files — **HEVC/x265 MKV, often BluRay REMUX**, so browsers cannot play them, but they are ideal for the `/download` route (saved to disk, played in VLC/mpv). Node-only provider `src/services/4khdhub.js`: search → details → `greenmotors.club/?id=` 302 → obfuscated `s('o')` blob (b64→b64→rot13→b64) → `hubcloud.pw/drive/{id}` → `gamerxyt.com/hubcloud.php` → direct signed file URL (R2/Workers CDN, ~8h validity). UI: watch page ⋯ → "↓ 4K files". Downloads forward `Range` (206, resumable). Not edge compatible (multi-hop scraping) — Node/Vercel only. (The 4K *playback* ecosystem — vidfast, videasy, vidlink's CDN, vidrock (dead upstream) — all bot-gates or rate-limits datacenter IPs, so 4K streaming in prod needs a residential-IP hop; vidcore covers that locally/self-hosted.) |
 | **OneTouchTV** | `api3.devcorp.me/web/vod/{slug}` | Needs a site-specific content **slug** (not TMDB); requires scraping the catalog. |
+| **LordFlix** | `lordflix.org` | New `enc-lordflix`/`dec-lordflix` exist, but the site itself is **unreachable** (000 residential, 502 AWS) and its decryptor is a Kotlin/Wasm RSA binary — dead end. |
+| **Vidstack / xPrime / Mapple / Vidsrc / Cloudnestra** | listed on `enc-dec.app/status` (0 req/min, undocumented) | Endpoints exist but there are **no public samples/docs**; not explored yet. Revisit if a sample appears. |
 | **1movies / yflix** | `yflix.to/ajax/*` | The new `enc-dec.app/db/flix/find?tmdb_id=` database removes the catalog-scraping step (it maps TMDB → flix `eid` directly, then `links/list` + `links/view` + `dec-movies-flix`). Still 3+ chained requests with encrypted query params; deferred, but the DB makes it a realistic future source. |
 
 ### Megaplay — `megaplay.buzz` ✅ anime
@@ -331,6 +344,8 @@ tracked **per title**, not globally:
 
 ---
 
-*Last updated: this build — families `peachify` (dead, kept for shape),
-`vidnest` (core), `meowtv` (added), `byse` (added), `cinejoy` (disabled: CDN
-blocks proxy), `vidcore` (added); anime via AniList + Megaplay.*
+*Last updated: 2026-12 — families `peachify` (dead, kept for shape), `vidnest`
+(core), `meowtv`, `byse`, `cinejoy` (4 servers, dynamics discovered;
+Light/Nebula/Sirius ride the Vercel origin proxy), `vidcore` (wired; upstream
+bootstrap dead), `hexa` (added: CF-only egress, Worker playback); anime via
+AniList + Megaplay.*

@@ -120,6 +120,21 @@
           "slug": "klikxxi"
         }
       ]
+    },
+    "hexa": {
+      "cap": "https://cap.hexa.su",
+      "siteKey": "15d2cf0395",
+      "api": "https://theemoviedb.hexa.su",
+      "referer": "https://hexa.su/",
+      "origin": "https://hexa.su",
+      "fingerprint": "e9136c41504646444",
+      "providers": [
+        {
+          "name": "hexa",
+          "slug": "hexa"
+        }
+      ],
+      "_note": "TMDB-keyed. cap challenge -> enc-hexa -> redeem -> token -> /api/tmdb/.../images -> dec-hexa. CDN serves Cloudflare but 400s AWS, so playback rides the Worker (sources skipProbe/skipVerify)."
     }
   },
   "canary": {

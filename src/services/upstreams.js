@@ -31,6 +31,7 @@ function normalizeFamily(name, raw) {
         }))
     : [];
   return {
+    ...fam, // keep family-specific extras (hexa: cap/siteKey/fingerprint)
     api: typeof fam.api === 'string' ? fam.api.replace(/\/$/, '') : '',
     referer: typeof fam.referer === 'string' ? fam.referer : '',
     origin: typeof fam.origin === 'string' ? fam.origin : '',
@@ -49,6 +50,7 @@ function normalize(raw) {
       byse: normalizeFamily('byse', fams.byse),
       cinejoy: normalizeFamily('cinejoy', fams.cinejoy),
       vidcore: normalizeFamily('vidcore', fams.vidcore),
+      hexa: normalizeFamily('hexa', fams.hexa),
     },
     canary: (raw && raw.canary) || {},
   };

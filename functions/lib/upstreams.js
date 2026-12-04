@@ -16,6 +16,7 @@ function normalizeFamily(raw) {
         }))
     : [];
   return {
+    ...fam, // keep family-specific extras (hexa: cap/siteKey/fingerprint)
     api: typeof fam.api === 'string' ? fam.api.replace(/\/$/, '') : '',
     referer: typeof fam.referer === 'string' ? fam.referer : '',
     origin: typeof fam.origin === 'string' ? fam.origin : '',
@@ -44,6 +45,7 @@ export function loadUpstreams(env) {
       byse: normalizeFamily(fams.byse),
       cinejoy: normalizeFamily(fams.cinejoy),
       vidcore: normalizeFamily(fams.vidcore),
+      hexa: normalizeFamily(fams.hexa),
     },
     canary: (raw && raw.canary) || {},
   };

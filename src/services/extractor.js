@@ -131,6 +131,12 @@ function getCinejoyProviders() {
 function getVidcoreProviders() {
   return vidcore().providers || [];
 }
+function hexa() {
+  return cfg().families.hexa || {};
+}
+function getHexaProviders() {
+  return hexa().providers || [];
+}
 // Back-compat consts: string values captured from the CURRENT config for
 // template literals + legacy importers. Refreshed by refreshUpstreamConsts().
 let PEACHIFY_API = (peach().api || '');
@@ -1112,6 +1118,137 @@ async function resolveCinejoy({ type, id, season, episode, server, meta }) {
   throw new Error(`No cinejoy source found${lastError ? ` (${lastError.message})` : ''}`);
 }
 
+// ---- hexa ----
+// hexa.su: cap.hexa.su/{siteKey}/challenge -> enc-hexa -> redeem -> cap token,
+// then GET theemoviedb.hexa.su/api/tmdb/{movie/{id}|tv/{id}/season/{s}/episode/{e}}
+// /images with X-Cap-Token + a random X-Api-Key -> dec-hexa -> { sources }.
+// ONE call returns every server (alpha/charlie/delta/echo) so a resolve yields
+// the whole failover list. The CDN rejects AWS/Vercel egress (400) but serves
+// Cloudflare fine, so playback rides the Worker and the server-side probe is
+// skipped (skipProbe/skipVerify) — the client picks the first live source.
+const HEXA_ENC = 'https://enc-dec.app/api/enc-hexa';
+const HEXA_DEC = 'https://enc-dec.app/api/dec-hexa';
+const HEXA_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36 OPR/129.0.0.0 (Edition std-2)';
+const HEXA_API_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36';
+let hexaTokenCache = null; // { value, exp }
+
+function hexaCap() {
+  return hexa().cap || 'https://cap.hexa.su';
+}
+function hexaApi() {
+  return hexa().api || 'https://theemoviedb.hexa.su';
+}
+function hexaSiteKey() {
+  return hexa().siteKey || '15d2cf0395';
+}
+function hexaReferer() {
+  return hexa().referer || 'https://hexa.su/';
+}
+function hexaOrigin() {
+  return hexa().origin || 'https://hexa.su';
+}
+function hexaFingerprint() {
+  return hexa().fingerprint || 'e9136c41504646444';
+}
+
+async function getHexaToken(signal) {
+  if (hexaTokenCache && hexaTokenCache.exp > Date.now()) return hexaTokenCache.value;
+  const headers = {
+    'accept-language': 'en-US,en;q=0.9',
+    origin: hexaOrigin(),
+    referer: hexaReferer(),
+    'user-agent': HEXA_UA,
+    'Content-Type': 'application/json',
+  };
+  const challenge = await httpClient.post(`${hexaCap()}/${hexaSiteKey()}/challenge`, null, {
+    headers,
+    timeout: PROBE_TIMEOUT_MS,
+    ...(signal ? { signal } : {}),
+  });
+  const enc = await httpClient.post(HEXA_ENC, { challenge_data: challenge.data }, {
+    headers: { 'Content-Type': 'application/json' },
+    timeout: PROBE_TIMEOUT_MS,
+    ...(signal ? { signal } : {}),
+  });
+  const solution = enc.data && enc.data.result;
+  if (!solution) throw new Error('hexa: enc failed');
+  const redeem = await httpClient.post(`${hexaCap()}/${hexaSiteKey()}/redeem`, solution, {
+    headers,
+    timeout: PROBE_TIMEOUT_MS,
+    ...(signal ? { signal } : {}),
+  });
+  const token = redeem.data && redeem.data.token;
+  if (!token) throw new Error('hexa: no cap token');
+  hexaTokenCache = { value: token, exp: Date.now() + 4 * 60 * 1000 };
+  return token;
+}
+
+async function fetchHexaSources(type, id, season, episode, signal) {
+  const token = await getHexaToken(signal);
+  const apiKey = crypto.randomBytes(32).toString('hex');
+  const path = type === 'tv'
+    ? `tv/${id}/season/${season || 1}/episode/${episode || 1}`
+    : `movie/${id}`;
+  let res;
+  try {
+    res = await httpClient.get(`${hexaApi()}/api/tmdb/${path}/images`, {
+      headers: {
+        'User-Agent': HEXA_API_UA,
+        Referer: hexaReferer(),
+        Accept: 'text/plain',
+        'X-Fingerprint-Lite': hexaFingerprint(),
+        'X-Cap-Token': token,
+        'X-Api-Key': apiKey,
+      },
+      timeout: PROBE_TIMEOUT_MS,
+      ...(signal ? { signal } : {}),
+    });
+  } catch (err) {
+    // A used-up/rejected cap token poisons the cache — drop it for next time.
+    if (err.response && (err.response.status === 401 || err.response.status === 403)) hexaTokenCache = null;
+    throw err;
+  }
+  const dec = await httpClient.post(HEXA_DEC, { text: res.data, key: apiKey }, {
+    headers: { 'Content-Type': 'application/json' },
+    timeout: PROBE_TIMEOUT_MS,
+    ...(signal ? { signal } : {}),
+  });
+  return (dec.data && dec.data.result) || {};
+}
+
+function hexaToResult(provider, payload) {
+  const list = (payload && payload.sources) || [];
+  const sources = [];
+  for (const s of list) {
+    if (!s || !s.url) continue;
+    sources.push({
+      url: s.url,
+      quality: s.server || 'auto',
+      isM3U8: true,
+      headers: null,
+      referer: hexaReferer(),
+      origin: hexaOrigin(),
+      lang: null,
+      dub: null,
+      skipProbe: true,
+      skipVerify: true,
+    });
+  }
+  return { provider: provider ? provider.name : 'hexa', sources, subtitles: [] };
+}
+
+async function resolveHexa({ type, id, season, episode, server }) {
+  if (type !== 'movie' && type !== 'tv') throw new Error('type must be movie or tv');
+  const ALL = getHexaProviders();
+  if (!ALL.length) throw new Error('hexa: no providers configured');
+  if (server) {
+    const provider = ALL.find((c) => c.name === String(server).toLowerCase());
+    if (!provider) throw new Error(`Unknown hexa server '${server}'`);
+  }
+  const payload = await fetchHexaSources(type, id, season, episode);
+  return hexaToResult(ALL[0], payload);
+}
+
 // ---- vidcore ----
 // vidcore.io embeds TMDB-keyed HLS per server (Supreme/Prime/... — dynamic).
 // Flow (cracked from the site's own RSC payload + enc-dec.app samples):
@@ -1336,6 +1473,9 @@ function probeHeaders(src) {
 
 async function probeStreamPlayable(src, signal) {
   if (!src || !src.url) return false;
+  // Sources whose CDN is unreachable from the server runtime but fine from the
+  // client proxy (hexa: AWS 400, Worker 200) opt out of the server-side probe.
+  if (src.skipProbe) return true;
   try {
     // rogflix-style HLS hides behind /hls3/.../master.txt (no .m3u8). Treat
     // those as playlists too; any response whose body opens with #EXTM3U is
@@ -1425,6 +1565,7 @@ async function fetchCapped(url, referer, origin, range) {
 // only definitive 4xx/5xx (axios surfaces them as exceptions with
 // error.response.status) or a complete-but-short playlist reject.
 async function verifyWinnerSegments(src, minDurationSec = 0) {
+  if (src && src.skipVerify) return true;
   const isPlaylist =
     src.isM3U8 ||
     /\.m3u8($|\?)|streamsvr|\/hls\d*\//i.test(src.url) ||
@@ -1515,7 +1656,7 @@ async function verifyWinnerSegments(src, minDurationSec = 0) {
 // family breaker run as side effects on every probe, so bookkeeping stays
 // correct even for probes still in flight after a winner was taken: a late
 // failure counts toward tripping its family breaker, a late success heals it.
-async function autoRace(peachifyOrder, vidnestOrder, key, opts, meowtvOrder = [], byseOrder = [], cinejoyOrder = [], vidcoreOrder = []) {
+async function autoRace(peachifyOrder, vidnestOrder, key, opts, meowtvOrder = [], byseOrder = [], cinejoyOrder = [], vidcoreOrder = [], hexaOrder = []) {
   const candidates = [];
   // peachify first: exact-arrival ties resolve to it (registered sooner),
   // preserving brand preference wherever speed doesn't differ.
@@ -1525,14 +1666,15 @@ async function autoRace(peachifyOrder, vidnestOrder, key, opts, meowtvOrder = []
   for (const provider of byseOrder) candidates.push(['byse', provider]);
   for (const provider of cinejoyOrder) candidates.push(['cinejoy', provider]);
   for (const provider of vidcoreOrder) candidates.push(['vidcore', provider]);
+  for (const provider of hexaOrder) candidates.push(['hexa', provider]);
 
   return await new Promise((resolve) => {
     let remaining = candidates.length;
     if (!remaining) return resolve({ won: false, lastErr: {} });
     let finished = false;
     const lastErrors = {};
-    const failCounts = { peachify: 0, vidnest: 0, meowtv: 0, byse: 0, cinejoy: 0, vidcore: 0 };
-    const familySizes = { peachify: peachifyOrder.length, vidnest: vidnestOrder.length, meowtv: meowtvOrder.length, byse: byseOrder.length, cinejoy: cinejoyOrder.length, vidcore: vidcoreOrder.length };
+    const failCounts = { peachify: 0, vidnest: 0, meowtv: 0, byse: 0, cinejoy: 0, vidcore: 0, hexa: 0 };
+    const familySizes = { peachify: peachifyOrder.length, vidnest: vidnestOrder.length, meowtv: meowtvOrder.length, byse: byseOrder.length, cinejoy: cinejoyOrder.length, vidcore: vidcoreOrder.length, hexa: hexaOrder.length };
     // One abort gate per candidate: crowning a winner cancels every
     // still-flying upstream fetch (sockets released, upstreams spared).
     // Aborts are bookkeeping-neutral by contract — see the guards below.
@@ -1572,7 +1714,11 @@ async function autoRace(peachifyOrder, vidnestOrder, key, opts, meowtvOrder = []
                 ? fetchVidcoreProvider(opts.type, opts.id, opts.season, opts.episode, controller.signal).then((payload) =>
                     vidcoreToResult(provider, payload.data)
                   )
-                : fetchVidnestProvider(provider, opts.type, opts.id, opts.season, opts.episode, controller.signal).then((payload) =>
+                : family === 'hexa'
+                  ? fetchHexaSources(opts.type, opts.id, opts.season, opts.episode, controller.signal).then((payload) =>
+                      hexaToResult(provider, payload)
+                    )
+                  : fetchVidnestProvider(provider, opts.type, opts.id, opts.season, opts.episode, controller.signal).then((payload) =>
                     vidnestToResult(provider, payload)
                   )
       )
@@ -1707,6 +1853,9 @@ async function resolveStream({ type, id, season, episode, server, skip, minDurat
     const vidcoreProvider = getVidcoreProviders().find((candidate) => candidate.name === name);
     if (vidcoreProvider) return resolveVidcore({ type, id, season, episode, server: name });
 
+    const hexaProvider = getHexaProviders().find((candidate) => candidate.name === name);
+    if (hexaProvider) return resolveHexa({ type, id, season, episode, server: name });
+
     const provider = ALL_PEACHIFY.find((candidate) => candidate.name === name || candidate.path === name);
     if (!provider) throw new Error(`Unknown provider '${server}'`);
     const data = await fetchProvider(provider, type, id, season, episode);
@@ -1759,6 +1908,9 @@ async function resolveStream({ type, id, season, episode, server, skip, minDurat
   const vidcoreOrder = (
     cachedVidcore ? [cachedVidcore, ...ALL_VIDCORE.filter((provider) => provider.name !== cachedVidcore.name)] : ALL_VIDCORE
   ).filter((provider) => !skipSet.has(provider.name) && !familyDown('vidcore') && !isDead('vidcore', provider, key));
+  const hexaOrder = getHexaProviders().filter(
+    (provider) => !skipSet.has(provider.name) && !familyDown('hexa') && !isDead('hexa', provider, key)
+  );
 
   const outcome = await autoRace(
     peachifyOrder,
@@ -1768,7 +1920,8 @@ async function resolveStream({ type, id, season, episode, server, skip, minDurat
     meowtvOrder,
     byseOrder,
     cinejoyOrder,
-    vidcoreOrder
+    vidcoreOrder,
+    hexaOrder
   );
   if (outcome.won) return outcome.result;
 
@@ -1847,6 +2000,7 @@ module.exports = {
   resolveByse,
   resolveCinejoy,
   resolveVidcore,
+  resolveHexa,
   byseSolvePow,
   PROVIDERS,
   VIDNEST_PROVIDERS,
@@ -1867,6 +2021,7 @@ module.exports = {
   getCinejoyProviders,
   listCinejoyProviders,
   getVidcoreProviders,
+  getHexaProviders,
   refreshUpstreamConsts,
   loadUpstreams,
   // internals — exported for the test suite (tests/extractor.test.js)
