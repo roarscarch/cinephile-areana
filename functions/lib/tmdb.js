@@ -5,7 +5,7 @@
 //   _validateSubtitles loopback via 127.0.0.1 -> direct fetchSubdlVtt() call
 //   env comes from constructor (Pages/Workers bindings), not process.env
 
-import { resolveStream, fetchSubtitles, fetchVidnestSubtitles, PROVIDERS, VIDNEST_PROVIDERS, MEOWTV_PROVIDERS, BYSE_PROVIDERS, CINEJOY_PROVIDERS, VIDCORE_PROVIDERS, signPlayUrl } from './extractor.js';
+import { resolveStream, fetchSubtitles, fetchVidnestSubtitles, PROVIDERS, VIDNEST_PROVIDERS, MEOWTV_PROVIDERS, BYSE_PROVIDERS, CINEJOY_PROVIDERS, VIDCORE_PROVIDERS, listCinejoyProviders, signPlayUrl } from './extractor.js';
 import { fetchEnglishSubtitles } from './subtitles.js';
 
 const TMDB_BASE = 'https://api.themoviedb.org/3';
@@ -241,12 +241,15 @@ export class CinephileHQ {
   async fetchEpisodeServers() {
     const { loadUpstreams } = await import('./upstreams.js');
     const t = loadUpstreams(this.env);
+    // Cinejoy's lineup is discovered live (servers rotate); the bundled config
+    // is only the fallback when api.wing.st/servers is unreachable.
+    const cinejoy = await listCinejoyProviders(this.env);
     return [
       ...t.families.peachify.providers,
       ...t.families.vidnest.providers,
       ...t.families.meowtv.providers,
       ...t.families.byse.providers,
-      ...t.families.cinejoy.providers,
+      ...cinejoy,
       ...t.families.vidcore.providers,
     ].map((s) => ({ name: s.name }));
   }

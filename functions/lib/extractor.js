@@ -917,6 +917,45 @@ const CINEJOY_ENC = 'https://enc-dec.app/api/enc-cinejoy';
 const CINEJOY_DEC = 'https://enc-dec.app/api/dec-cinejoy';
 const tmdbMetaCache = new Map();
 
+// Dynamic server lineup (see Node twin): api.wing.st/servers lists the current
+// servers; cache 10 min, fall back to bundled config if the endpoint is down.
+const CINEJOY_SERVERS_TTL_MS = 10 * 60 * 1000;
+let cinejoyServersDiscovery = null; // { value, exp }
+export async function listCinejoyProviders(env) {
+  if (cinejoyServersDiscovery && cinejoyServersDiscovery.exp > Date.now()) {
+    return cinejoyServersDiscovery.value;
+  }
+  try {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
+    const res = await fetch(`${cinejoyApi(env)}/servers`, {
+      headers: { 'User-Agent': STREAM_UA },
+      signal: controller ? controller.signal : undefined,
+    });
+    if (timer) clearTimeout(timer);
+    if (res.ok) {
+      const data = await res.json();
+      const rows = (data && data.servers) || [];
+      const seen = new Set();
+      const providers = [];
+      for (const row of rows) {
+        const label = row && row.name ? String(row.name).trim() : '';
+        if (!label) continue;
+        if (row.status && String(row.status).toLowerCase() !== 'ok') continue;
+        const key = label.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        providers.push({ name: key, slug: label });
+      }
+      if (providers.length) {
+        cinejoyServersDiscovery = { value: providers, exp: Date.now() + CINEJOY_SERVERS_TTL_MS };
+        return providers;
+      }
+    }
+  } catch (e) {}
+  return cinejoyProviders(env);
+}
+
 async function fetchTitleMeta(env, type, id) {
   const key = `${type}:${id}`;
   if (tmdbMetaCache.has(key)) return tmdbMetaCache.get(key);
@@ -1022,7 +1061,7 @@ function cinejoyToResult(env, provider, result) {
 
 async function resolveCinejoy(env, { type, id, season, episode, server, meta }) {
   if (type !== 'movie' && type !== 'tv') throw new Error('type must be movie or tv');
-  const ALL = cinejoyProviders(env);
+  const ALL = await listCinejoyProviders(env);
   if (!ALL.length) throw new Error('cinejoy: no providers configured');
   if (!meta) meta = await fetchTitleMeta(env, type, id);
   if (server) {
@@ -1326,7 +1365,9 @@ export async function resolveStream(env, { type, id, season, episode, server, sk
     if (meowtvProvider) return resolveMeowtv(env, { type, id, season, episode, server: name });
     const byseProvider = byseProviders(env).find((candidate) => candidate.name === name);
     if (byseProvider) return resolveByse(env, { type, id, season, episode, server: name });
-    const cinejoyProvider = cinejoyProviders(env).find((candidate) => candidate.name === name || candidate.slug === name);
+    const cinejoyProvider = (await listCinejoyProviders(env)).find(
+      (candidate) => candidate.name === name || String(candidate.slug || '').toLowerCase() === name
+    );
     if (cinejoyProvider) return resolveCinejoy(env, { type, id, season, episode, server: name });
     const vidcoreProvider = vidcoreProviders(env).find((candidate) => candidate.name === name);
     if (vidcoreProvider) return resolveVidcore(env, { type, id, season, episode, server: name });
@@ -1353,7 +1394,7 @@ export async function resolveStream(env, { type, id, season, episode, server, sk
   const meowtvOrder = (cachedMeowtv ? [cachedMeowtv, ...ALL_MEOW.filter((p) => p.name !== cachedMeowtv.name)] : ALL_MEOW).filter(
     (provider) => !skipSet.has(provider.name) && !familyDown('meowtv') && !isDead('meowtv', provider, key)
   );
-  const ALL_CINEJOY = cinejoyProviders(env);
+  const ALL_CINEJOY = await listCinejoyProviders(env);
   const cachedCinejoyName = cinejoyCache.get(key);
   const cachedCinejoy = cachedCinejoyName && ALL_CINEJOY.find((candidate) => candidate.name === cachedCinejoyName);
   const cinejoyOrder = (cachedCinejoy ? [cachedCinejoy, ...ALL_CINEJOY.filter((p) => p.name !== cachedCinejoy.name)] : ALL_CINEJOY).filter(

@@ -1,6 +1,6 @@
 const axios = require('axios');
 const { TvType } = require('../utils/constants');
-const { resolveStream, fetchSubtitles, fetchVidnestSubtitles, getProviders, getVidnestProviders, getMeowtvProviders, getByseProviders, getCinejoyProviders, getVidcoreProviders, signPlayUrl } = require('./extractor');
+const { resolveStream, fetchSubtitles, fetchVidnestSubtitles, getProviders, getVidnestProviders, getMeowtvProviders, getByseProviders, getCinejoyProviders, getVidcoreProviders, listCinejoyProviders, signPlayUrl } = require('./extractor');
 const { fetchEnglishSubtitles } = require('./subtitles'); // primary English subtitle source
 const { httpAgent, httpsAgent } = require('../utils/http');
 
@@ -14,13 +14,13 @@ const IMAGE_BASE = 'https://image.tmdb.org/t/p/w500';
 // Stream servers = live config providers (config/upstreams.json). Read fresh
 // on every call — never a boot-time snapshot — so a hot-patched upstream
 // rename shows up in /servers immediately, without a restart.
-function SERVERS() {
+async function SERVERS() {
   return [
     ...getProviders(),
     ...getVidnestProviders(),
     ...getMeowtvProviders(),
     ...getByseProviders(),
-    ...getCinejoyProviders(),
+    ...(await listCinejoyProviders()),
     ...getVidcoreProviders(),
   ];
 }
@@ -278,7 +278,7 @@ class CinephileHQ {
   // ---- servers & sources ----
 
   async fetchEpisodeServers() {
-    return SERVERS().map((server) => ({ name: server.name }));
+    return (await SERVERS()).map((server) => ({ name: server.name }));
   }
 
   /**
@@ -299,8 +299,9 @@ class CinephileHQ {
 
     const deadline = (promise, ms) =>
       Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve(null), ms))]);
+    const allServers = await SERVERS();
     const results = await Promise.all(
-      SERVERS().map(async (server) => {
+      allServers.map(async (server) => {
         const started = Date.now();
         let available = false;
         try {
@@ -497,7 +498,7 @@ class CinephileHQ {
   }
 
   async fetchMovieEmbedLinks(movieId, serverName = null) {
-    const all = SERVERS();
+    const all = await SERVERS();
     const servers = serverName ? all.filter((server) => server.name === serverName) : all;
     const results = [];
     for (const server of servers) {
@@ -524,7 +525,7 @@ class CinephileHQ {
     if (!m) throw new Error('episodeId must be tvId:s{e} e.g. 1396:1-3');
     const [, season, episode] = m;
 
-    const all = SERVERS();
+    const all = await SERVERS();
     const servers = serverName ? all.filter((server) => server.name === serverName) : all;
     const results = [];
     for (const server of servers) {

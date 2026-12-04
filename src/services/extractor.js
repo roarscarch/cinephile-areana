@@ -946,6 +946,41 @@ const CINEJOY_ENC = 'https://enc-dec.app/api/enc-cinejoy';
 const CINEJOY_DEC = 'https://enc-dec.app/api/dec-cinejoy';
 const tmdbMetaCache = new Map();
 
+// Dynamic server lineup. api.wing.st/servers returns the CURRENT servers
+// (Light/Nebula/Sirius/Polaris today) — they rotate/rename without notice, so
+// discover them instead of hardcoding. Cached 10 min per isolate; if the
+// endpoint is down we fall back to config/upstreams.json so playback never
+// depends on this hop.
+const CINEJOY_SERVERS_TTL_MS = 10 * 60 * 1000;
+let cinejoyServersDiscovery = null; // { value, exp }
+async function listCinejoyProviders() {
+  if (cinejoyServersDiscovery && cinejoyServersDiscovery.exp > Date.now()) {
+    return cinejoyServersDiscovery.value;
+  }
+  try {
+    const res = await httpClient.get(`${cinejoyApi()}/servers`, {
+      timeout: Math.min(PROBE_TIMEOUT_MS, 5000),
+    });
+    const rows = (res.data && res.data.servers) || [];
+    const seen = new Set();
+    const providers = [];
+    for (const row of rows) {
+      const label = row && row.name ? String(row.name).trim() : '';
+      if (!label) continue;
+      if (row.status && String(row.status).toLowerCase() !== 'ok') continue;
+      const key = label.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      providers.push({ name: key, slug: label });
+    }
+    if (providers.length) {
+      cinejoyServersDiscovery = { value: providers, exp: Date.now() + CINEJOY_SERVERS_TTL_MS };
+      return providers;
+    }
+  } catch (e) {}
+  return getCinejoyProviders();
+}
+
 async function fetchTitleMeta(type, id) {
   const key = `${type}:${id}`;
   if (tmdbMetaCache.has(key)) return tmdbMetaCache.get(key);
@@ -1045,7 +1080,7 @@ function cinejoyToResult(provider, result) {
 
 async function resolveCinejoy({ type, id, season, episode, server, meta }) {
   if (type !== 'movie' && type !== 'tv') throw new Error('type must be movie or tv');
-  const ALL = getCinejoyProviders();
+  const ALL = await listCinejoyProviders();
   if (!ALL.length) throw new Error('cinejoy: no providers configured');
   if (!meta) meta = await fetchTitleMeta(type, id);
   if (server) {
@@ -1664,7 +1699,9 @@ async function resolveStream({ type, id, season, episode, server, skip, minDurat
     const byseProvider = getByseProviders().find((candidate) => candidate.name === name);
     if (byseProvider) return resolveByse({ type, id, season, episode, imdbId: imdbId || (await fetchImdbId(type, id)), server: name });
 
-    const cinejoyProvider = getCinejoyProviders().find((candidate) => candidate.name === name || candidate.slug === name);
+    const cinejoyProvider = (await listCinejoyProviders()).find(
+      (candidate) => candidate.name === name || String(candidate.slug || '').toLowerCase() === name
+    );
     if (cinejoyProvider) return resolveCinejoy({ type, id, season, episode, server: name });
 
     const vidcoreProvider = getVidcoreProviders().find((candidate) => candidate.name === name);
@@ -1828,6 +1865,7 @@ module.exports = {
   getMeowtvProviders,
   getByseProviders,
   getCinejoyProviders,
+  listCinejoyProviders,
   getVidcoreProviders,
   refreshUpstreamConsts,
   loadUpstreams,
