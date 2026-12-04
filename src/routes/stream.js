@@ -228,7 +228,9 @@ module.exports = function streamRoutes() {
     // cinejoy-referer requests only — everything else keeps the zero-Fast-
     // Origin-Transfer redirect.
     const cinejoyProxy = /^https?:\/\/(www\.)?cinejoy\.pk\/?$/i.test(String(req.query.ref || ''));
-    if (proxyBase && !cinejoyProxy) {
+    let noRefererProxy = false;
+    try { noRefererProxy = isNoRefererHost(new URL(String(req.query.url || '')).hostname); } catch {}
+    if (proxyBase && !cinejoyProxy && !noRefererProxy) {
       const { url, ref, origin } = req.query;
       const signed =
         url && signPlayUrl && signPlayUrl({ url, referer: ref, origin });

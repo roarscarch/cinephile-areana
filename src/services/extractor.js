@@ -1280,7 +1280,10 @@ function vidlinkToResult(provider, payload) {
       quality: `${label}p`,
       isM3U8: false,
       headers: null,
-      referer: '',
+      // The CDN blocks Cloudflare egress (427) but serves AWS/Vercel (206), so
+      // playback must ride the origin Node /play, not the Worker.
+      proxy: 'origin',
+      referer: 'https://vidlink.pro/',
       origin: '',
       lang: null,
       dub: null,

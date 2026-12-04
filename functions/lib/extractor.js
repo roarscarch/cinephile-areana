@@ -1249,7 +1249,10 @@ function vidlinkToResult(provider, payload) {
       quality: `${label}p`,
       isM3U8: false,
       headers: null,
-      referer: '',
+      // CF egress gets 427 from this CDN; route playback through the origin
+      // (Vercel) proxy like cinejoy's Light/Nebula/Sirius.
+      proxy: 'origin',
+      referer: 'https://vidlink.pro/',
       origin: '',
       lang: null,
       dub: null,
