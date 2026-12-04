@@ -8,8 +8,8 @@
 //   -> AES-GCM decrypt with the key from their public JS
 //   -> { sources: [{url, quality, sizeBytes, headers}], subtitles: [...] }
 //
-// vidnest (new.vidnest.fun):
-//   GET https://new.vidnest.fun/{provider}/{type}/{id}[/{season}/{episode}]
+// vidnest (promox.vidnest.fun; API host rotates — update config/upstreams.json):
+//   GET https://promox.vidnest.fun/{provider}/{type}/{id}[/{season}/{episode}]
 //   -> {"encrypted": true, "data": "<custom-base64>"}
 //   -> decode with the 65-char alphabet from their bundle
 //   -> shape varies per provider: {url, headers} (relay hosts),
@@ -170,7 +170,7 @@ function syncExportedProviderLists() {
 }
 syncExportedProviderLists();
 
-// vidnest's player bundles all fetch through new.vidnest.fun. Alphabet is a
+// vidnest's player bundles all fetch through the current vidnest API host. Alphabet is a
 // reordered base64 from their bundle; `slug` overrides the API path segment
 // where it differs from the UI name. vidxyz returned to service (was 502 on
 // every title when first wired — re-probed 2026-08: working again, content-

@@ -62,7 +62,7 @@
       "_note": "Upstream API routes changed: the enc-dec bootstrap URLs now 404 (Route POST:/APA91… not found). Disabled until the new Next.js flow is reverse-engineered."
     },
     "vidnest": {
-      "api": "https://new.vidnest.fun",
+      "api": "https://promox.vidnest.fun",
       "referer": "https://vidnest.fun/",
       "origin": "https://vidnest.fun",
       "providers": [
