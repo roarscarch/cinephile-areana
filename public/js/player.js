@@ -634,7 +634,7 @@ const Player = (() => {
       // Forward the SOURCE's own referer (buzz: ployan.me, multi: laika422mon…)
       // end-to-end — never the peachify default — or gated CDNs 403/429 the
       // segments even though the master loaded fine.
-      const url = playableUrl(src.url, src.referer, src.origin);
+      const url = playableUrl(src.url, src.referer, src.origin, src);
       this.hideLoading();
 
       // HEVC/H.265 (often 10-bit REMUX MKVs from the direct families) decodes
@@ -1124,8 +1124,8 @@ const Player = (() => {
       const src = this._currentSource || (this.sources && this.sources[0]);
       const ref = src && src.referer;
       const subFetchUrl = (url.startsWith('/') || isDirect(url, null))
-        ? Promise.resolve(playableUrl(url, ref, src && src.origin))
-        : signedSubUrl(url, ref, src && src.origin).catch(() => playableUrl(url, ref, src && src.origin));
+        ? Promise.resolve(playableUrl(url, ref, src && src.origin, src))
+        : signedSubUrl(url, ref, src && src.origin).catch(() => playableUrl(url, ref, src && src.origin, src));
       Promise.resolve(subFetchUrl)
         .then((fetchUrl) => fetch(fetchUrl))
         .then((response) => (response.ok ? response.text() : Promise.reject(new Error('subtitle fetch failed'))))
