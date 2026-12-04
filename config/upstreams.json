@@ -51,15 +51,20 @@
       "api": "https://api.wing.st",
       "referer": "https://cinejoy.pk/",
       "origin": "https://cinejoy.pk",
-      "providers": [],
-      "_note": "Resolves via API, but the CDN (/dontscrape/ loop) blocks Cloudflare Worker egress so /play 502s. Enable by restoring providers when that changes."
+      "providers": [
+        {
+          "name": "polaris",
+          "slug": "Polaris"
+        }
+      ],
+      "_note": "api.wing.st /servers lists Light, Nebula, Sirius, Polaris (all resolve). Only Polaris survives datacenter egress \u2014 Light/Sirius 404 and Nebula redirect-loops from Cloudflare/Vercel, so they stay out until that changes."
     },
     "vidcore": {
       "api": "https://vidcore.io",
       "referer": "https://vidcore.io/",
       "origin": "https://vidcore.io",
       "providers": [],
-      "_note": "Upstream API routes changed: the enc-dec bootstrap URLs now 404 (Route POST:/APA91… not found). Disabled until the new Next.js flow is reverse-engineered."
+      "_note": "Upstream API routes changed: the enc-dec bootstrap URLs now 404 (Route POST:/APA91\u2026 not found). Disabled until the new Next.js flow is reverse-engineered."
     },
     "vidnest": {
       "api": "https://promox.vidnest.fun",
@@ -97,6 +102,10 @@
         {
           "name": "delta",
           "slug": "allmovies"
+        },
+        {
+          "name": "ophim",
+          "slug": "klikxxi"
         }
       ]
     }
