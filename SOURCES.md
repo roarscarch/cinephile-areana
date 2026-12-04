@@ -15,7 +15,7 @@ and go dark constantly. Everything here can change overnight.
   calling the same endpoints it does.
 - Routing lives in [`config/upstreams.json`](config/upstreams.json) — a
   `families` table (`peachify`, `vidnest`, `meowtv`, `byse`, `cinejoy`,
-  `vidcore`, `hexa`) consumed by the
+  `vidcore`, `hexa`, `vidlink`) consumed by the
   resolver (`src/services/extractor.js`) and mirrored for the edge
   (`functions/lib/extractor.js`).
 - Anime is a **separate catalog**: [AniList](https://anilist.co) metadata +
@@ -101,8 +101,10 @@ Useful greppable strings that have paid off:
 - Flow: `POST /streams/ticket` → `GET /streams/{type}/{id}[/{s}/{e}]?s={server}`
   with `X-Stream-Ticket` → encrypted JSON → `POST enc-dec.app/api/dec-meowtv`
   → `{ language, url, headers }` (HLS).
-- Servers: `english`, `acme`, `dcloud`, `tik`, `hindi`; each title is gated per
-  server (others answer **410**), which is exactly what the race is for.
+- Servers: only `english` (movies + TV) and `acme` (TV only) carry titles;
+  `dcloud`/`tik`/`hindi` answer **410** on every title probed (2026-12), so
+  they're pruned from the race — that also cuts concurrent requests, which is
+  what triggers meowtv's per-IP throttle on `english`.
 - Bonus: a subtitle endpoint `GET /subs/{type}/{id}[/{s}/{e}]` serving VTT —
   used as the subtitle fallback now that Peachify's subs are gone.
 
@@ -182,6 +184,22 @@ Useful greppable strings that have paid off:
   since come back. The `siteKey`/`fingerprint` live in config so a rotation is
   a one-line edit.
 
+### Vidlink — `vidlink.pro` ✅ added (2026-12)
+
+- Flow: `enc-dec.app/api/enc-vidlink?text={tmdb}` → `GET
+  vidlink.pro/api/b/{movie|tv}/{enc}[/{season}/{episode}]` →
+  `{ stream: { qualities: { 360:{url,codecName}, … }, captions } }` — progressive
+  **MP4** with Range support (`deliveryType: file`, `TTL: 3600`).
+- **The 429 mystery, solved:** the CDN (`bcdn.hakunaymatata.com`) treats
+  browser-like clients as hotlinkers — `Chrome UA + any Referer` → **429**,
+  `Chrome UA, no Referer` → **428**, but a **non-browser UA with NO
+  Referer/Origin → 206**. Both `/play` proxies now special-case these hosts:
+  plain UA, omit Referer/Origin, forward Range.
+- Only **H.264** qualities are exposed; the rest are HEVC (`codecName: hevc`)
+  and would black-screen in browsers. In practice one playable quality per
+  title (movie 1080p, TV 2160p). Subtitles are `.srt` (incompatible with the
+  VTT player), so they're skipped.
+
 ### Vidcore — `vidcore.io` ✅ added
 
 - Flow: `GET /{movie|tv}/{tmdbId}[/{s}/{e}]/` → the Next.js **flight payload**
@@ -215,7 +233,6 @@ Useful greppable strings that have paid off:
 
 | Candidate | Endpoint | Verdict |
 |---|---|---|
-| **Vidlink** | `vidlink.pro/api/b/{type}/{enc}` | API is fine (MP4 360/480/1080/2160 + 16 VTTs) but the CDN (`bcdn.hakunaymatata.com`) returns **429** for every quality from residential, AWS **and** the Worker — not shipped. |
 | **Videasy** | `api.wecollege.net/{server}/sources` | 18 servers incl. 4K, but `api.wecollege.net` returns a **Cloudflare JS challenge (403)** from residential and AWS alike; blocked. |
 | **Vidfast** | `vidfast.vc` | Same platform as vidcore; page/token fine but the bootstrap POST 404s (`enc-dec` reports `dec-vidfast` **down**) — dead until enc-dec re-cracks it. |
 | **Vidup** | `vidup.to` | Same two-stage design as Vidfast; tracks the same broken bootstrap. |

@@ -46,6 +46,7 @@ export function loadUpstreams(env) {
       cinejoy: normalizeFamily(fams.cinejoy),
       vidcore: normalizeFamily(fams.vidcore),
       hexa: normalizeFamily(fams.hexa),
+      vidlink: normalizeFamily(fams.vidlink),
     },
     canary: (raw && raw.canary) || {},
   };

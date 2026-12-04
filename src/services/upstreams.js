@@ -51,6 +51,7 @@ function normalize(raw) {
       cinejoy: normalizeFamily('cinejoy', fams.cinejoy),
       vidcore: normalizeFamily('vidcore', fams.vidcore),
       hexa: normalizeFamily('hexa', fams.hexa),
+      vidlink: normalizeFamily('vidlink', fams.vidlink),
     },
     canary: (raw && raw.canary) || {},
   };

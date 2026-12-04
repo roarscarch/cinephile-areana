@@ -11,6 +11,15 @@
 const STREAM_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
+// Some CDNs (vidlink's hakunaymatata) treat browser-like clients as hotlinkers:
+// Chrome UA + any Referer -> 429, Chrome UA without Referer -> 428, but a
+// non-browser UA with NO Referer/Origin -> 206. Send the latter for those hosts.
+const PLAIN_UA = 'axios/1.7.0';
+const NO_REFERER_HOST = /(^|\.)hakunaymatata\.com$/i;
+function isNoRefererHost(host) {
+  return NO_REFERER_HOST.test(String(host || ''));
+}
+
 const PLAYLIST_MAX_BYTES = 4 * 1024 * 1024;
 const PLAYLIST_TTL_S = 300; // 5 min — tokens renew hourly
 const SEGMENT_TTL_S = 300;
@@ -207,13 +216,16 @@ export default {
         if (hit) return hit;
       }
 
+      const plain = isNoRefererHost(new URL(target).hostname);
       const upstream = await fetch(target, {
-        headers: {
-          Referer: referer,
-          'User-Agent': STREAM_UA,
-          ...(origin ? { Origin: origin } : {}),
-          ...(range ? { Range: range } : {}),
-        },
+        headers: plain
+          ? { 'User-Agent': PLAIN_UA, ...(range ? { Range: range } : {}) }
+          : {
+              Referer: referer,
+              'User-Agent': STREAM_UA,
+              ...(origin ? { Origin: origin } : {}),
+              ...(range ? { Range: range } : {}),
+            },
         // follow redirects (CDNs 302 to signed hosts)
         redirect: 'follow',
       });

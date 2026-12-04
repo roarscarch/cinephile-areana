@@ -101,6 +101,14 @@ function looksLikePlaylist(buf) {
 // Rewrite every media URL in a playlist so the whole tree rides /play. Relative
 // lines, relative/absolute URI="…" attributes, everything — otherwise the
 // browser resolves them against our origin and 404s.
+// vidlink's CDN blocks browser-like clients (Chrome UA + Referer -> 429,
+// no Referer -> 428) but serves a plain UA with NO Referer/Origin (206).
+const PLAIN_UA = 'axios/1.7.0';
+const NO_REFERER_HOST = /(^|\.)hakunaymatata\.com$/i;
+function isNoRefererHost(host) {
+  return NO_REFERER_HOST.test(String(host || ''));
+}
+
 function rewritePlaylist(text, url, referer, origin) {
   const toPlay = (u) => {
     try {
@@ -259,15 +267,18 @@ module.exports = function streamRoutes() {
         }).send(cachedPlaylist);
       }
 
+      const plain = isNoRefererHost(new URL(url).hostname);
       const upstream = await fetch(url, {
-        headers: {
-          Referer: referer,
-          'User-Agent': STREAM_UA,
-          // Some CDNs (peachify's nextgencloudfabric-backed streams) check the
-          // Origin header as well as Referer — pass it through when given.
-          ...(origin ? { Origin: origin } : {}),
-          ...(range ? { Range: range } : {}),
-        },
+        headers: plain
+          ? { 'User-Agent': PLAIN_UA, ...(range ? { Range: range } : {}) }
+          : {
+              Referer: referer,
+              'User-Agent': STREAM_UA,
+              // Some CDNs (peachify's nextgencloudfabric-backed streams) check
+              // the Origin header as well as Referer — pass it when given.
+              ...(origin ? { Origin: origin } : {}),
+              ...(range ? { Range: range } : {}),
+            },
       });
       if (!upstream.ok && upstream.status !== 206) {
         return res.status(upstream.status).json({ error: `Upstream ${upstream.status}` });

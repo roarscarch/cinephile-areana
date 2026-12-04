@@ -137,6 +137,12 @@ function hexa() {
 function getHexaProviders() {
   return hexa().providers || [];
 }
+function vidlink() {
+  return cfg().families.vidlink || {};
+}
+function getVidlinkProviders() {
+  return vidlink().providers || [];
+}
 // Back-compat consts: string values captured from the CURRENT config for
 // template literals + legacy importers. Refreshed by refreshUpstreamConsts().
 let PEACHIFY_API = (peach().api || '');
@@ -1249,6 +1255,70 @@ async function resolveHexa({ type, id, season, episode, server }) {
   return hexaToResult(ALL[0], payload);
 }
 
+// ---- vidlink ----
+// enc-dec.app/api/enc-vidlink?text=<tmdb> -> vidlink.pro/api/b/{movie|tv}/{enc}
+// [/{s}/{e}] -> { stream: { qualities: { 360:{url,codecName}, ... }, captions } }.
+// MP4 progressive (Range). Browser-like clients are hotlink-blocked by the CDN
+// (Chrome UA + Referer -> 429), so only H.264 qualities are exposed and the
+// /play proxies send a plain UA with NO Referer for hakunaymatata.com hosts.
+const VIDLINK_ENC = 'https://enc-dec.app/api/enc-vidlink';
+const VIDLINK_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
+function vidlinkApi() {
+  return vidlink().api || 'https://vidlink.pro';
+}
+
+function vidlinkToResult(provider, payload) {
+  const qualities = (payload && payload.stream && payload.stream.qualities) || {};
+  const sources = [];
+  for (const [label, q] of Object.entries(qualities)) {
+    if (!q || !q.url) continue;
+    const codec = String(q.codecName || '').toLowerCase();
+    // Browsers only decode H.264 in progressive MP4; HEVC qualities are noise.
+    if (codec && !/^(h264|avc|avc1|h\.264)$/.test(codec)) continue;
+    sources.push({
+      url: q.url,
+      quality: `${label}p`,
+      isM3U8: false,
+      headers: null,
+      referer: '',
+      origin: '',
+      lang: null,
+      dub: null,
+      skipProbe: true,
+      skipVerify: true,
+    });
+  }
+  return { provider: provider ? provider.name : 'vidlink', sources, subtitles: [] };
+}
+
+async function fetchVidlinkSources(type, id, season, episode, signal) {
+  const enc = (
+    await httpClient.get(`${VIDLINK_ENC}?text=${encodeURIComponent(id)}`, {
+      timeout: PROBE_TIMEOUT_MS,
+      ...(signal ? { signal } : {}),
+    })
+  ).data.result;
+  if (!enc) throw new Error('vidlink: enc failed');
+  let path = `/api/b/${type === 'tv' ? 'tv' : 'movie'}/${enc}`;
+  if (type === 'tv') path += `/${season || 1}/${episode || 1}`;
+  const res = await httpClient.get(`${vidlinkApi()}${path}`, {
+    headers: { 'User-Agent': VIDLINK_UA },
+    timeout: PROBE_TIMEOUT_MS,
+    ...(signal ? { signal } : {}),
+  });
+  return res.data || {};
+}
+
+async function resolveVidlink({ type, id, season, episode, server }) {
+  if (type !== 'movie' && type !== 'tv') throw new Error('type must be movie or tv');
+  const ALL = getVidlinkProviders();
+  if (!ALL.length) throw new Error('vidlink: no providers configured');
+  if (server && !ALL.find((c) => c.name === String(server).toLowerCase())) {
+    throw new Error(`Unknown vidlink server '${server}'`);
+  }
+  return vidlinkToResult(ALL[0], await fetchVidlinkSources(type, id, season, episode));
+}
+
 // ---- vidcore ----
 // vidcore.io embeds TMDB-keyed HLS per server (Supreme/Prime/... — dynamic).
 // Flow (cracked from the site's own RSC payload + enc-dec.app samples):
@@ -1656,7 +1726,7 @@ async function verifyWinnerSegments(src, minDurationSec = 0) {
 // family breaker run as side effects on every probe, so bookkeeping stays
 // correct even for probes still in flight after a winner was taken: a late
 // failure counts toward tripping its family breaker, a late success heals it.
-async function autoRace(peachifyOrder, vidnestOrder, key, opts, meowtvOrder = [], byseOrder = [], cinejoyOrder = [], vidcoreOrder = [], hexaOrder = []) {
+async function autoRace(peachifyOrder, vidnestOrder, key, opts, meowtvOrder = [], byseOrder = [], cinejoyOrder = [], vidcoreOrder = [], hexaOrder = [], vidlinkOrder = []) {
   const candidates = [];
   // peachify first: exact-arrival ties resolve to it (registered sooner),
   // preserving brand preference wherever speed doesn't differ.
@@ -1667,14 +1737,15 @@ async function autoRace(peachifyOrder, vidnestOrder, key, opts, meowtvOrder = []
   for (const provider of cinejoyOrder) candidates.push(['cinejoy', provider]);
   for (const provider of vidcoreOrder) candidates.push(['vidcore', provider]);
   for (const provider of hexaOrder) candidates.push(['hexa', provider]);
+  for (const provider of vidlinkOrder) candidates.push(['vidlink', provider]);
 
   return await new Promise((resolve) => {
     let remaining = candidates.length;
     if (!remaining) return resolve({ won: false, lastErr: {} });
     let finished = false;
     const lastErrors = {};
-    const failCounts = { peachify: 0, vidnest: 0, meowtv: 0, byse: 0, cinejoy: 0, vidcore: 0, hexa: 0 };
-    const familySizes = { peachify: peachifyOrder.length, vidnest: vidnestOrder.length, meowtv: meowtvOrder.length, byse: byseOrder.length, cinejoy: cinejoyOrder.length, vidcore: vidcoreOrder.length, hexa: hexaOrder.length };
+    const failCounts = { peachify: 0, vidnest: 0, meowtv: 0, byse: 0, cinejoy: 0, vidcore: 0, hexa: 0, vidlink: 0 };
+    const familySizes = { peachify: peachifyOrder.length, vidnest: vidnestOrder.length, meowtv: meowtvOrder.length, byse: byseOrder.length, cinejoy: cinejoyOrder.length, vidcore: vidcoreOrder.length, hexa: hexaOrder.length, vidlink: vidlinkOrder.length };
     // One abort gate per candidate: crowning a winner cancels every
     // still-flying upstream fetch (sockets released, upstreams spared).
     // Aborts are bookkeeping-neutral by contract — see the guards below.
@@ -1718,7 +1789,11 @@ async function autoRace(peachifyOrder, vidnestOrder, key, opts, meowtvOrder = []
                   ? fetchHexaSources(opts.type, opts.id, opts.season, opts.episode, controller.signal).then((payload) =>
                       hexaToResult(provider, payload)
                     )
-                  : fetchVidnestProvider(provider, opts.type, opts.id, opts.season, opts.episode, controller.signal).then((payload) =>
+                  : family === 'vidlink'
+                    ? fetchVidlinkSources(opts.type, opts.id, opts.season, opts.episode, controller.signal).then((payload) =>
+                        vidlinkToResult(provider, payload)
+                      )
+                    : fetchVidnestProvider(provider, opts.type, opts.id, opts.season, opts.episode, controller.signal).then((payload) =>
                     vidnestToResult(provider, payload)
                   )
       )
@@ -1856,6 +1931,9 @@ async function resolveStream({ type, id, season, episode, server, skip, minDurat
     const hexaProvider = getHexaProviders().find((candidate) => candidate.name === name);
     if (hexaProvider) return resolveHexa({ type, id, season, episode, server: name });
 
+    const vidlinkProvider = getVidlinkProviders().find((candidate) => candidate.name === name);
+    if (vidlinkProvider) return resolveVidlink({ type, id, season, episode, server: name });
+
     const provider = ALL_PEACHIFY.find((candidate) => candidate.name === name || candidate.path === name);
     if (!provider) throw new Error(`Unknown provider '${server}'`);
     const data = await fetchProvider(provider, type, id, season, episode);
@@ -1911,6 +1989,9 @@ async function resolveStream({ type, id, season, episode, server, skip, minDurat
   const hexaOrder = getHexaProviders().filter(
     (provider) => !skipSet.has(provider.name) && !familyDown('hexa') && !isDead('hexa', provider, key)
   );
+  const vidlinkOrder = getVidlinkProviders().filter(
+    (provider) => !skipSet.has(provider.name) && !familyDown('vidlink') && !isDead('vidlink', provider, key)
+  );
 
   const outcome = await autoRace(
     peachifyOrder,
@@ -1921,7 +2002,8 @@ async function resolveStream({ type, id, season, episode, server, skip, minDurat
     byseOrder,
     cinejoyOrder,
     vidcoreOrder,
-    hexaOrder
+    hexaOrder,
+    vidlinkOrder
   );
   if (outcome.won) return outcome.result;
 
@@ -2001,6 +2083,7 @@ module.exports = {
   resolveCinejoy,
   resolveVidcore,
   resolveHexa,
+  resolveVidlink,
   byseSolvePow,
   PROVIDERS,
   VIDNEST_PROVIDERS,
@@ -2022,6 +2105,7 @@ module.exports = {
   listCinejoyProviders,
   getVidcoreProviders,
   getHexaProviders,
+  getVidlinkProviders,
   refreshUpstreamConsts,
   loadUpstreams,
   // internals — exported for the test suite (tests/extractor.test.js)

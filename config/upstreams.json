@@ -21,20 +21,9 @@
         {
           "name": "acme",
           "slug": "acme"
-        },
-        {
-          "name": "dcloud",
-          "slug": "dcloud"
-        },
-        {
-          "name": "tik",
-          "slug": "tik"
-        },
-        {
-          "name": "hindi",
-          "slug": "hindi"
         }
-      ]
+      ],
+      "_note": "Only english (movies+TV) and acme (TV only) carry titles; dcloud/tik/hindi return 410 on every title probed, so they are not raced (fewer concurrent requests also avoids the english per-IP throttle)."
     },
     "byse": {
       "api": "https://0123movie.space",
@@ -135,6 +124,16 @@
         }
       ],
       "_note": "TMDB-keyed. cap challenge -> enc-hexa -> redeem -> token -> /api/tmdb/.../images -> dec-hexa. CDN serves Cloudflare but 400s AWS, so playback rides the Worker (sources skipProbe/skipVerify)."
+    },
+    "vidlink": {
+      "api": "https://vidlink.pro",
+      "providers": [
+        {
+          "name": "vidlink",
+          "slug": "vidlink"
+        }
+      ],
+      "_note": "enc-vidlink -> /api/b/{type}/{enc}[/{s}/{e}] -> qualities. Keep H.264 only (others HEVC). CDN 429s browser UA+Referer; proxies send plain UA + no Referer for hakunaymatata.com."
     }
   },
   "canary": {
