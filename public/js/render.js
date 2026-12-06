@@ -330,6 +330,8 @@
           <div class="row-wrap">${items ? bentoContent(items) : skeletonBento()}</div>
         </section>`;
     return `
+      ${spotlightHero(r.trendingMovies)}
+      ${genreStrip()}
       <section class="section" id="cwSection" hidden>
         <div class="section-head"><h2>Continue Watching</h2></div>
         ${rowWithArrows('')}
@@ -346,8 +348,6 @@
         <div class="section-head"><h2 id="tasteTitle">Picked for you</h2></div>
         ${rowWithArrows('')}
       </section>
-      ${spotlightHero(r.trendingMovies)}
-      ${genreStrip()}
       ${posterRow(r.trendingMovies, 'Trending Movies', '/movies', 'ranked')}
       ${posterRow(r.trendingTv, 'Trending TV Shows', '/tv-shows', 'poster', true)}
       <section class="section" data-anime-row>

@@ -15,7 +15,7 @@ const CACHE = 'cinephile-v67';
 // /vendor/hls.min.js is deliberately NOT precached: ~400 KB that no browse/
 // search/home page needs — player.js lazy-loads it on the watch page, and that
 // fetch is cached here at runtime (static assets are cache-first).
-const SHELL = ['/', '/css/style.css?v=23', '/js/api.js?v=29', '/js/render.js?v=28', '/js/router.js?v=56', '/fonts/outfit-latin.woff2', '/manifest.webmanifest', '/icons/icon.svg'];
+const SHELL = ['/', '/css/style.css?v=23', '/js/api.js?v=29', '/js/render.js?v=29', '/js/router.js?v=56', '/fonts/outfit-latin.woff2', '/manifest.webmanifest', '/icons/icon.svg'];
 // /js/player.js and /js/torrent.js are intentionally NOT precached: they are
 // only needed on detail/watch pages, so they are cached at runtime on first
 // visit there (static assets below are cache-first).

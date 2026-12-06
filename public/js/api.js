@@ -29,10 +29,11 @@ const API = (() => {
       }
     }
   } catch {}
-  // Single-URL front (hides backend hostnames in normal operation); direct
-  // mirrors are the fallback if the proxy itself ever fails.
-  const API_PROXY = 'https://cinephile-api.cinephilia-areana.workers.dev';
-  const MIRRORS = ['https://cinephilia.in', 'https://cinephile-areana.pages.dev'];
+  // Runtime-injected by server env vars (optional); empty in git so clones only
+  // talk to their own same-origin server.
+  const CFG = (typeof window !== 'undefined' && window.__CFG__) || {};
+  const API_PROXY = String(CFG.apiProxy || '').replace(/\/$/, '');
+  const MIRRORS = Array.isArray(CFG.mirrors) ? CFG.mirrors.map((u) => String(u).replace(/\/$/, '')).filter(Boolean) : [];
   // Bump when subtitle/dub server logic changes: the edge caches /subtitles
   // and /dubs for an hour, so a new query param is what guarantees a fresh
   // response after a deploy instead of a stale cached track list.
@@ -42,23 +43,18 @@ const API = (() => {
 
   function bases() {
     const sameOrigin = (typeof location !== 'undefined' && location.origin) || '';
-    const host = (typeof location !== 'undefined' && location.hostname) || '';
-    // Only the real production domains may use the shared API proxy/mirrors.
-    // Local dev and third-party clones stay same-origin so they can never
-    // consume this deployment's upstream quota.
-    const isProdHost = /^(www\.)?cinephilia\.in$/i.test(host) || /^cinephile-areana\.pages\.dev$/i.test(host);
-    if (!isProdHost) return sameOrigin ? [sameOrigin] : [];
-    const direct = [sameOrigin, ...MIRRORS.filter((mirror) => mirror !== sameOrigin)].filter(Boolean);
-    const list = [API_PROXY, ...direct.filter((base) => base !== API_PROXY)];
+    if (!API_PROXY && !MIRRORS.length) return sameOrigin ? [sameOrigin] : [];
+    const direct = [sameOrigin, ...MIRRORS.filter((m) => m !== sameOrigin)].filter(Boolean);
+    const list = API_PROXY ? [API_PROXY, ...direct.filter((b) => b !== API_PROXY)] : direct;
     let pinned = '';
     try {
       const stored = localStorage.getItem(PIN_KEY);
       if (stored) {
         const { base, savedAt } = JSON.parse(stored);
-        if (base && Date.now() - savedAt < PIN_TTL) pinned = base;
+        if (base && Date.now() - savedAt < PIN_TTL && list.includes(base)) pinned = base;
       }
     } catch {}
-    if (pinned && pinned !== list[0]) return [pinned, ...list.filter((base) => base !== pinned)];
+    if (pinned && pinned !== list[0]) return [pinned, ...list.filter((b) => b !== pinned)];
     return list;
   }
 

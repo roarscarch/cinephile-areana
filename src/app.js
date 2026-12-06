@@ -22,9 +22,30 @@ const app = express();
 const tmdb = new TMDBService();
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+
+// Optional runtime config: production deployments that want the shared API
+// proxy / mirror fallback opt in via env vars. Nothing is hardcoded in Git, so
+// a clone only ever talks to its own same-origin server.
+const RUNTIME_CFG = (() => {
+  const cfg = {};
+  if (process.env.API_PROXY_URL) {
+    const proxy = String(process.env.API_PROXY_URL).trim();
+    if (proxy) cfg.apiProxy = proxy;
+  }
+  if (process.env.API_MIRRORS) {
+    const mirrors = String(process.env.API_MIRRORS).split(',').map((u) => u.trim()).filter(Boolean);
+    if (mirrors.length) cfg.mirrors = mirrors;
+  }
+  if (!Object.keys(cfg).length) return '';
+  return `<script>window.__CFG__=${JSON.stringify(cfg).replace(/</g, '\\u003c')};</script>`;
+})();
+function withRuntimeCfg(html) {
+  if (!RUNTIME_CFG || !html) return html;
+  return html.includes('</head>') ? html.replace('</head>', `${RUNTIME_CFG}</head>`) : html;
+}
 let INDEX_HTML = '';
 try {
-  INDEX_HTML = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8');
+  INDEX_HTML = withRuntimeCfg(fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8'));
 } catch (e) {
   console.warn('Could not load index.html during initialization:', e.message);
 }
@@ -198,7 +219,7 @@ let HOME_HTML = null; // { exp, raw, br, gz }
 app.get('/', async (req, res, next) => {
   try {
     if (!INDEX_HTML) {
-      INDEX_HTML = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8');
+      INDEX_HTML = withRuntimeCfg(fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8'));
     }
     if (!HOME_HTML || HOME_HTML.exp < Date.now()) {
       // ONE upstream shot for the whole page (2 parallel TMDB lists, TTL'd);
@@ -268,7 +289,7 @@ function appPageWithMeta({ title, description, image, url, jsonLd = null, noinde
   const img = image || `${SHARE_ORIGIN}/icons/icon.svg`;
   let html;
   try {
-    html = INDEX_HTML || fs.readFileSync(INDEX_PATH, 'utf8');
+    html = INDEX_HTML || withRuntimeCfg(fs.readFileSync(INDEX_PATH, 'utf8'));
   } catch (e) {
     html = '<!DOCTYPE html><html lang="en"><head></head><body><main id="view"></main></body></html>';
   }
@@ -409,6 +430,10 @@ app.get('/sitemap.xml', async (req, res) => {
   }
 });
 
+app.get('/index.html', (req, res) => {
+  res.set('Cache-Control', 'no-cache').type('html').send(INDEX_HTML || withRuntimeCfg(fs.readFileSync(INDEX_PATH, 'utf8')));
+});
+
 app.use(
   express.static(PUBLIC_DIR, {
     // index.html is still no-cache (see setHeaders): it is the SOURCE OF
@@ -471,7 +496,7 @@ app.use(animeRoutes()); // separate anime section (AniList + Megaplay, no TMDB)
 // 8. SPA fallback
 app.use((req, res, next) => {
   if (req.method === 'GET' && !req.path.startsWith('/api')) {
-    return res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
+    return res.set('Cache-Control', 'no-cache').type('html').send(INDEX_HTML || withRuntimeCfg(fs.readFileSync(INDEX_PATH, 'utf8')));
   }
   next();
 });

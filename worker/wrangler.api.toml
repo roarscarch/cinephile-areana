@@ -5,6 +5,8 @@ main = "api-proxy.js"
 compatibility_date = "2026-09-01"
 workers_dev = true
 
-# Backend pool (public URLs — vars, not secrets). Edit + redeploy to change.
-[vars]
-BACKENDS = "https://cinephile-areana.pages.dev,https://cinephilia.in"
+# No deployment-specific URLs in Git. Set these as Worker env vars/secrets:
+#   BACKENDS="https://your-app.example,https://mirror.example"
+#   ALLOWED_ORIGINS="https://your-app.example,https://www.your-app.example"
+# With either unset the proxy refuses requests, so a clone never hits someone
+# else's upstream pool.
