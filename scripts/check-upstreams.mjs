@@ -30,7 +30,9 @@ async function checkBase(base, canary) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 45000);
   try {
-    const r = await fetch(url, { signal: ctrl.signal });
+    // The API proxy is origin-locked in production; present the canonical
+    // production origin so the scheduled/CI canary is treated like a browser.
+    const r = await fetch(url, { signal: ctrl.signal, headers: { Origin: 'https://cinephilia.in' } });
     if (!r.ok) return { ok: false, detail: `HTTP ${r.status}` };
     const j = await r.json();
     const n = (j.sources || []).length;

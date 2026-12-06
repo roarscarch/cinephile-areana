@@ -208,11 +208,32 @@ const Player = (() => {
       // Subtitle sync state: _subBaseCues holds the RAW cue times from the
       // subtitle file; _subOffset (seconds) and _subScale (fps correction) are
       // applied at add-time so tweaks re-render instantly without refetching.
+      this._subTrack = null;
+      this._subLoadId = 0;
       this._subBaseCues = null;
       this._subOffset = 0;
       this._subScale = 1;
       this._subAutoDone = false; // auto fps-guess runs once per loaded track
       this._failedSubs = new Set(); // subtitle URLs that errored — never re-picked
+
+      // Guard against double subtitles (especially in fullscreen): HLS/browser
+      // embedded tracks or native fullscreen controls can flip a second track
+      // to 'showing'. Always keep only our single managed _subTrack active.
+      const guardSubs = () => {
+        if (!this.video || !this.video.isConnected) {
+          document.removeEventListener('fullscreenchange', guardSubs);
+          return;
+        }
+        this._enforceSingleSubTrack();
+      };
+      if (this.video.textTracks && this.video.textTracks.addEventListener) {
+        this.video.textTracks.addEventListener('addtrack', guardSubs);
+        this.video.textTracks.addEventListener('change', guardSubs);
+      }
+      document.addEventListener('fullscreenchange', guardSubs);
+      this.video.addEventListener('webkitbeginfullscreen', guardSubs);
+      this.video.addEventListener('webkitendfullscreen', guardSubs);
+
       this.video.volume = this._volume > 1 ? 1 : Math.max(0, Math.min(1, this._volume));
       // fps auto-resync needs video.duration — retry when metadata lands
       this.video.addEventListener('loadedmetadata', () => this._maybeAutoSync());
@@ -736,6 +757,12 @@ const Player = (() => {
           fragLoadingRetryDelay: 500,
           levelLoadingMaxRetry: 2,
           levelLoadingRetryDelay: 500,
+          // We render our own subtitle track; never let hls.js inject embedded
+          // WebVTT / CEA-708 / IMSC1 tracks (they stack under ours in fullscreen).
+          enableWebVTT: false,
+          enableCEA708Captions: false,
+          enableIMSC1: false,
+          renderTextTracksNatively: false,
         });
         this.hls.loadSource(url);
         this.hls.attachMedia(this.video);
@@ -769,7 +796,7 @@ const Player = (() => {
       }
 
       // subtitles load on demand via loadSubtitle() — no eager fetches
-      [...(this.video.textTracks || [])].forEach((track) => (track.mode = 'hidden'));
+      this._enforceSingleSubTrack();
     }
 
     _fallbackNext() {
@@ -1089,33 +1116,49 @@ const Player = (() => {
         .catch(() => {});
     }
 
-    /** Load one subtitle track on demand (called when the user picks it). */
-    loadSubtitle(url, label) {
-      this._subtitle = url ? { url, label: label || '' } : null; // feeds the Download button
-      // TextTracks aren't DOM children and can't be removed via removeChild, so
-      // clear + hide every existing track (cues) so they never stack with the new one.
-      [...(this.video.textTracks || [])].forEach((existing) => {
-        existing.mode = 'hidden';
-        const cues = existing.cues;
-        if (cues) {
-          for (let i = cues.length - 1; i >= 0; i--) {
-            try {
-              existing.removeCue(cues[i]);
-            } catch (e) {}
+    /** Enforce at most ONE active subtitle track (our managed _subTrack). */
+    _enforceSingleSubTrack() {
+      if (!this.video || !this.video.textTracks || this._enforcingSubs) return;
+      this._enforcingSubs = true;
+      try {
+        for (const existing of [...this.video.textTracks]) {
+          if (existing === this._subTrack) {
+            const want = this._subtitle ? 'showing' : 'disabled';
+            if (existing.mode !== want) existing.mode = want;
+          } else if (existing.mode !== 'disabled') {
+            existing.mode = 'disabled';
           }
         }
-      });
-      this._subTrack = null;
+      } finally {
+        this._enforcingSubs = false;
+      }
+    }
+
+    /** Load one subtitle track on demand (called when the user picks it). */
+    loadSubtitle(url, label) {
+      const loadId = ++this._subLoadId;
+      this._subtitle = url ? { url, label: label || '' } : null; // feeds the Download button
+      // TextTracks aren't DOM children and can't be removed via removeChild, so
+      // clear cues on every track and reuse ONE managed track — never call
+      // addTextTrack() again (that used to leave orphaned 'hidden' tracks that
+      // fullscreen/native controls would flip back to 'showing').
+      if (this._subTrack && this._subTrack.cues) {
+        for (let i = this._subTrack.cues.length - 1; i >= 0; i--) {
+          try { this._subTrack.removeCue(this._subTrack.cues[i]); } catch (e) {}
+        }
+      }
       this._subBaseCues = null; // new file → fresh raw cues, reset the fps guess
       this._subScale = 1;
       if (!url) {
-        [...(this.video.textTracks || [])].forEach((existing) => (existing.mode = 'hidden'));
+        this._enforceSingleSubTrack();
         return;
       }
-      const track = this.video.addTextTrack('subtitles', label || 'Subtitle', 'en');
-      this._subTrack = track;
-      track.mode = 'hidden';
-      track.addEventListener('cuechange', () => {}); // keep track alive for some engines
+      if (!this._subTrack) {
+        this._subTrack = this.video.addTextTrack('subtitles', 'Subtitles', 'en');
+        this._subTrack.addEventListener('cuechange', () => {}); // keep track alive for some engines
+      }
+      const track = this._subTrack;
+      this._enforceSingleSubTrack();
       // Subs often live on a CDN that wants the stream's Referer (and no CORS),
       // so fetch them through /play like the media — using the CURRENT source's
       // referer, not the default. This is what makes "subtitles are there but
@@ -1130,16 +1173,17 @@ const Player = (() => {
         .then((fetchUrl) => fetch(fetchUrl))
         .then((response) => (response.ok ? response.text() : Promise.reject(new Error('subtitle fetch failed'))))
         .then((text) => {
+          if (loadId !== this._subLoadId) return; // a newer pick won — drop this fetch
           const vtt = isSrt(url) ? srtToVtt(text) : text;
           // stash the RAW cue times — offset/scale are applied in _addSubCues
           // so sync tweaks re-render instantly without refetching the file
           this._subBaseCues = parseVtt(vtt).map((parsed) => ({ start: parsed.startTime, end: parsed.endTime, text: parsed.text }));
           this._addSubCues(track);
           this._maybeAutoSync();
-          [...(this.video.textTracks || [])].forEach((other) => (other !== track ? (other.mode = 'hidden') : null));
-          track.mode = 'showing';
+          this._enforceSingleSubTrack();
         })
         .catch((error) => {
+          if (loadId !== this._subLoadId) return; // stale failure — ignore
           console.warn('subtitle:', error.message);
           this._failedSubs.add(url); // never auto-pick this track again
           this.shell.dispatchEvent(new CustomEvent('subtitle-error', { detail: { label: label || '' } }));

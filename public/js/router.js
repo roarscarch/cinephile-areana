@@ -124,7 +124,7 @@
     if (window.Player) return Promise.resolve();
     if (!playerPromise) {
       playerPromise = Promise.all([
-        loadScript('/js/player.js?v=41'),
+        loadScript('/js/player.js?v=42'),
         loadScript('/js/torrent.js?v=2').catch(() => {}),
       ]).catch((err) => {
         playerPromise = null; // allow retry after a transient failure

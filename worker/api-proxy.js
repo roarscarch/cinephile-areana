@@ -8,6 +8,10 @@
 // fails, the frontend falls back to the backends directly (api.js) —
 // hostnames reappear only in failure mode, availability never depends on us.
 //
+// Access is origin-locked: only the production sites listed below (or the
+// comma-separated ALLOWED_ORIGINS Worker var) may call this proxy. Cloned
+// forks and localhost can never spend this deployment's upstream quota.
+//
 // Never proxied here (by design):
 //   /play     — video bytes go straight to the play Worker (quota clarity)
 //   /sign     — same-origin CORS lockdown is the hotlink defense; proxying
@@ -31,13 +35,45 @@ function backends(env) {
     .filter((s) => /^https?:\/\//i.test(s));
   return raw.length ? raw : DEFAULT_BACKENDS;
 }
+
+// Only these sites may use the proxy. Override with ALLOWED_ORIGINS="https://a,https://b".
+const DEFAULT_ALLOWED_ORIGINS = [
+  'https://cinephilia.in',
+  'https://www.cinephilia.in',
+  'https://cinephile-areana.pages.dev',
+];
+function allowedOrigins(env) {
+  const raw = String((env && env.ALLOWED_ORIGINS) || '')
+    .split(',')
+    .map((s) => s.trim().replace(/\/$/, ''))
+    .filter((s) => /^https?:\/\//i.test(s));
+  return new Set(raw.length ? raw : DEFAULT_ALLOWED_ORIGINS);
+}
+function matchOrigin(request, env) {
+  const allowed = allowedOrigins(env);
+  const origin = (request.headers.get('Origin') || '').replace(/\/$/, '');
+  if (origin) return allowed.has(origin) ? origin : null;
+  const referer = request.headers.get('Referer') || '';
+  if (referer) {
+    try {
+      const refOrigin = new URL(referer).origin;
+      return allowed.has(refOrigin) ? refOrigin : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 const REFUSE = new Set(['play', 'download', 'sign']);
 const UPSTREAM_TIMEOUT_MS = 12000;
 
 let lastGood = 0; // per-isolate backend preference (passive health check)
 
-function cors(extra = {}) {
-  return { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, OPTIONS', ...extra };
+function cors(origin, extra = {}) {
+  const h = { 'Access-Control-Allow-Methods': 'GET, OPTIONS', Vary: 'Origin', ...extra };
+  if (origin) h['Access-Control-Allow-Origin'] = origin;
+  return h;
 }
 
 async function fetchWithTimeout(url, ms) {
@@ -53,19 +89,32 @@ async function fetchWithTimeout(url, ms) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    const origin = matchOrigin(request, env);
 
     if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: cors({ 'Access-Control-Max-Age': '86400' }) });
+      if (!origin) {
+        return new Response(null, { status: 403, headers: { Vary: 'Origin' } });
+      }
+      return new Response(null, { status: 204, headers: cors(origin, { 'Access-Control-Max-Age': '86400' }) });
     }
     if (request.method !== 'GET') {
       return new Response(JSON.stringify({ error: 'Method not allowed' }), {
         status: 405,
-        headers: { 'Content-Type': 'application/json', ...cors() },
+        headers: { 'Content-Type': 'application/json', ...cors(origin) },
       });
     }
     if (url.pathname === '/' || url.pathname === '/health') {
-      return new Response(JSON.stringify({ ok: true, proxy: 'cinephile-api', backends: backends(env) }), {
-        headers: { 'Content-Type': 'application/json', ...cors() },
+      // Liveness only — never expose the backend pool or internal hostnames.
+      return new Response(JSON.stringify({ ok: true }), {
+        headers: { 'Content-Type': 'application/json', ...cors(origin) },
+      });
+    }
+
+    // Every real API request must come from an allowed production origin.
+    if (!origin) {
+      return new Response(JSON.stringify({ error: 'Forbidden origin' }), {
+        status: 403,
+        headers: { 'Content-Type': 'application/json', Vary: 'Origin' },
       });
     }
 
@@ -73,22 +122,21 @@ export default {
     if (REFUSE.has(first)) {
       return new Response(JSON.stringify({ error: 'Not proxied — use the site origin for this path' }), {
         status: 404,
-        headers: { 'Content-Type': 'application/json', ...cors() },
+        headers: { 'Content-Type': 'application/json', ...cors(origin) },
       });
     }
 
     // Only forward known API shapes; anything else is not ours to serve.
-    const KNOWN = /^\/(?:anime|search|info|sources|servers|subtitles|dubs|recent|trending|movies|tv|genre|top-imdb|movie\/embed|tv\/embed)(?:\/|\?|$)/;
+    const KNOWN = /^\/(?:anime|search|info|sources|servers|subtitles|dubs|recent|trending|movies|tv|tv-shows|genre|collection|top-imdb|movie\/embed|tv\/embed)(?:\/|\?|$)/;
     if (!KNOWN.test(url.pathname)) {
       return new Response(JSON.stringify({ error: 'Unknown API path' }), {
         status: 404,
-        headers: { 'Content-Type': 'application/json', ...cors() },
+        headers: { 'Content-Type': 'application/json', ...cors(origin) },
       });
     }
 
     const BACKENDS = backends(env);
     const order = [lastGood, ...BACKENDS.map((_, i) => i).filter((i) => i !== lastGood)];
-    let lastErr = null;
     let notFound = null; // a 404 may just mean this mirror predates the route
     for (const i of order) {
       try {
@@ -99,31 +147,28 @@ export default {
         // answer if every backend says not-found.
         if (upstream.ok || (upstream.status !== 429 && upstream.status < 500 && upstream.status !== 404)) {
           lastGood = i;
-          const headers = new Headers();
+          const headers = new Headers(cors(origin));
           const ct = upstream.headers.get('content-type');
           if (ct) headers.set('Content-Type', ct);
           const cc = upstream.headers.get('cache-control');
           if (cc) headers.set('Cache-Control', cc);
-          headers.set('Access-Control-Allow-Origin', '*');
-          headers.set('X-Backend', BACKENDS[i]);
           return new Response(upstream.body, { status: upstream.status, headers });
         }
         if (upstream.status === 404 && !notFound) notFound = upstream;
-        lastErr = new Error(`backend ${i}: ${upstream.status}`);
-      } catch (e) {
-        lastErr = e;
+      } catch {
+        // try the next backend
       }
     }
     if (notFound) {
-      const headers = new Headers();
+      const headers = new Headers(cors(origin));
       const ct = notFound.headers.get('content-type');
       if (ct) headers.set('Content-Type', ct);
-      headers.set('Access-Control-Allow-Origin', '*');
       return new Response(notFound.body, { status: 404, headers });
     }
-    return new Response(JSON.stringify({ error: `All backends failed (${(lastErr && lastErr.message) || 'unknown'})` }), {
+    // Generic failure — never leak internal backend hostnames/statuses.
+    return new Response(JSON.stringify({ error: 'All backends unavailable' }), {
       status: 502,
-      headers: { 'Content-Type': 'application/json', ...cors() },
+      headers: { 'Content-Type': 'application/json', ...cors(origin) },
     });
   },
 };

@@ -43,14 +43,13 @@ const API = (() => {
   function bases() {
     const sameOrigin = (typeof location !== 'undefined' && location.origin) || '';
     const host = (typeof location !== 'undefined' && location.hostname) || '';
-    const isLocal = /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])$/i.test(host) || /:(5173|3000|3001|8000|8080)$/.test(host);
+    // Only the real production domains may use the shared API proxy/mirrors.
+    // Local dev and third-party clones stay same-origin so they can never
+    // consume this deployment's upstream quota.
+    const isProdHost = /^(www\.)?cinephilia\.in$/i.test(host) || /^cinephile-areana\.pages\.dev$/i.test(host);
+    if (!isProdHost) return sameOrigin ? [sameOrigin] : [];
     const direct = [sameOrigin, ...MIRRORS.filter((mirror) => mirror !== sameOrigin)].filter(Boolean);
-    // Local dev (localhost:3000): your working tree has uncommitted provider
-    // fixes the deployed cloud backends don't have yet — so same-origin goes
-    // FIRST here. In production the proxy stays first (hides backend hosts).
-    const list = isLocal
-      ? [...direct.filter((base) => base !== API_PROXY), API_PROXY]
-      : [API_PROXY, ...direct.filter((base) => base !== API_PROXY)];
+    const list = [API_PROXY, ...direct.filter((base) => base !== API_PROXY)];
     let pinned = '';
     try {
       const stored = localStorage.getItem(PIN_KEY);
@@ -59,10 +58,6 @@ const API = (() => {
         if (base && Date.now() - savedAt < PIN_TTL) pinned = base;
       }
     } catch {}
-    // A stale pin to the cloud proxy (saved by an older session) must not
-    // override the local-first order on localhost — the deployed backends
-    // may be behind this working tree.
-    if (isLocal && pinned && pinned !== sameOrigin) pinned = '';
     if (pinned && pinned !== list[0]) return [pinned, ...list.filter((base) => base !== pinned)];
     return list;
   }
