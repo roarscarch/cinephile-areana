@@ -19,10 +19,17 @@
       }
     },
     {
-      "src": "/(manifest.webmanifest|sw.js|favicon.ico)",
+      "src": "/(manifest.webmanifest|favicon.ico)",
       "dest": "/public/$1",
       "headers": {
         "cache-control": "public, max-age=3600"
+      }
+    },
+    {
+      "src": "/sw.js",
+      "dest": "/public/sw.js",
+      "headers": {
+        "cache-control": "no-cache"
       }
     },
     {

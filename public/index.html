@@ -32,10 +32,8 @@
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
   <link rel="dns-prefetch" href="https://image.tmdb.org" />
   <link rel="preconnect" href="https://image.tmdb.org" crossorigin />
-  <link rel="dns-prefetch" href="https://cdn.jsdelivr.net" />
-  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
-  <link rel="dns-prefetch" href="https://x.eat-peach.sbs" />
-  <link rel="dns-prefetch" href="https://new.vidnest.fun" />
+  <link rel="dns-prefetch" href="https://cinephile-api.cinephilia-areana.workers.dev" />
+  <link rel="preconnect" href="https://cinephile-api.cinephilia-areana.workers.dev" crossorigin />
   <link rel="dns-prefetch" href="https://cinephile-play.cinephilia-areana.workers.dev" />
   <link rel="preconnect" href="https://cinephile-play.cinephilia-areana.workers.dev" crossorigin />
   <!-- Outfit is self-hosted now (see @font-face in style.css): same-origin
@@ -44,7 +42,7 @@
        path, and the service worker caches it. crossorigin is required on font
        preloads even for same-origin files (font fetches are CORS-mode). -->
   <link rel="preload" href="/fonts/outfit-latin.woff2" as="font" type="font/woff2" crossorigin />
-  <link rel="stylesheet" href="/css/style.css?v=19" />
+  <link rel="stylesheet" href="/css/style.css?v=23" />
   <script>
     // The server SSRs the HOME view into <main id="view"> for every '/' request,
     // and the URL hash is never sent to the server — so on a deep link
@@ -85,19 +83,40 @@
 
     <main id="view"></main>
 
+    <nav class="mobile-dock" id="mobileDock" aria-label="Primary">
+      <a href="/" data-nav="home" aria-label="Home">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 21V12h6v9"/></svg>
+        <span>Home</span>
+      </a>
+      <a href="/movies" data-nav="movies" aria-label="Movies">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/></svg>
+        <span>Movies</span>
+      </a>
+      <a href="/tv-shows" data-nav="tv" aria-label="TV Shows">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="20" height="13" rx="2"/><path d="M8 2l4 4 4-4"/></svg>
+        <span>TV</span>
+      </a>
+      <a href="/anime" data-nav="anime" aria-label="Anime">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01"/></svg>
+        <span>Anime</span>
+      </a>
+      <button class="dock-search" id="dockSearchBtn" type="button" aria-label="Search">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+        <span>Search</span>
+      </button>
+    </nav>
+
   </div>
 
   <div class="toast" id="toast" hidden></div>
 
-  <!-- hls.js is NOT here — it's lazy-loaded only when a watch page opens
-       (browse/search pages skip ~400KB of parsing) -->
+  <!-- hls.js, player.js and torrent.js are NOT here — they are lazy-loaded only
+       when a detail/watch page opens (browse/search pages skip the parsing). -->
   <!-- ?v= busts the service-worker/HTTP caches on release — bump alongside sw.js CACHE -->
-  <script src="/js/api.js?v=27"></script>
-  <script src="/js/player.js?v=41"></script>
-  <script src="/js/torrent.js?v=2"></script>
+  <script defer src="/js/api.js?v=28"></script>
   <!-- render.js must load before router.js (shared SSR/client markup helpers) -->
-  <script src="/js/render.js?v=25"></script>
-  <script src="/js/router.js?v=52"></script>
+  <script defer src="/js/render.js?v=28"></script>
+  <script defer src="/js/router.js?v=55"></script>
   <script>
     // PWA: register the service worker (installable app + cached shell)
     if ('serviceWorker' in navigator) {

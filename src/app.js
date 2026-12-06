@@ -40,7 +40,7 @@ try {
 // no-ops on them ("already encoded") and nothing re-compresses per request.
 // Served from memory → zero disk reads after boot. A new ?v= epoch ships with
 // a process restart, which regenerates everything.
-const PRECOMPRESS = ['css/style.css', 'js/api.js', 'js/player.js', 'js/render.js', 'js/router.js', 'sw.js', 'vendor/hls.min.js', 'manifest.webmanifest'];
+const PRECOMPRESS = ['css/style.css', 'js/api.js', 'js/player.js', 'js/torrent.js', 'js/render.js', 'js/router.js', 'sw.js', 'vendor/hls.min.js', 'manifest.webmanifest'];
 const precompressed = new Map(); // relPath -> { raw, br, gz, type }
 const MIME = {
   '.css': 'text/css; charset=utf-8',
@@ -76,7 +76,7 @@ app.use(express.json());
 
 // 1b. Precompressed assets — BEFORE express.static so these exact URLs never
 // hit the disk/streams. ?v= variations share the same file bytes.
-app.get(PRECOMPRESS.map((p) => '/' + p), (req, res) => {
+app.get(PRECOMPRESS.map((p) => '/' + p), (req, res, next) => {
   const entry = precompressed.get(req.path);
   if (!entry) return next();
   const ae = String(req.headers['accept-encoding'] || '');

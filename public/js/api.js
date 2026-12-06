@@ -73,7 +73,59 @@ const API = (() => {
     } catch {}
   }
 
-  async function get(path, opts = {}) {
+  // ---- Stale-While-Revalidate (SWR) catalog cache -------------------------
+  // Repeat tab/page navigation paints instantly from memory/sessionStorage
+  // while a fresh copy is fetched in the background. ONLY catalog/info routes
+  // are cacheable: live playback + search routes must always hit the network
+  // (signed stream URLs expire, and search results are user-specific).
+  const SWR_CACHE = new Map(); // path -> { data, ts }
+  const SWR_FRESH_MS = 5 * 60 * 1000;
+  const SWR_STALE_MS = 30 * 60 * 1000;
+  const SWR_MAX = 80;
+  const SWR_PATH_RE = /^\/(?:trending|recent|top-imdb|movies|tv|genre|info|collection|anime\/(?:trending|popular|top|info))(?:\/|\?|$)/;
+
+  function swrKey(path) {
+    return 'ca-swr:' + path;
+  }
+  function swrRead(path) {
+    let hit = SWR_CACHE.get(path);
+    if (!hit) {
+      try {
+        const stored = sessionStorage.getItem(swrKey(path));
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          if (parsed && parsed.data !== undefined && Date.now() - parsed.ts <= SWR_STALE_MS) {
+            hit = { data: parsed.data, ts: parsed.ts };
+            SWR_CACHE.set(path, hit);
+          }
+        }
+      } catch (e) {}
+    }
+    if (!hit) return null;
+    if (Date.now() - hit.ts > SWR_STALE_MS) {
+      SWR_CACHE.delete(path);
+      try { sessionStorage.removeItem(swrKey(path)); } catch (e) {}
+      return null;
+    }
+    return hit;
+  }
+  function swrWrite(path, data) {
+    const entry = { data, ts: Date.now() };
+    SWR_CACHE.set(path, entry);
+    // oldest-first eviction (Map preserves insertion order)
+    if (SWR_CACHE.size > SWR_MAX) SWR_CACHE.delete(SWR_CACHE.keys().next().value);
+    try {
+      sessionStorage.setItem(swrKey(path), JSON.stringify(entry));
+    } catch (e) {
+      // quota or privacy mode — memory cache still works
+    }
+  }
+
+  // Concurrent identical requests (hover prefetch + click, two rows asking
+  // for the same list) share ONE network round-trip.
+  const inflight = new Map();
+
+  async function fetchFresh(path, opts = {}) {
     const signal = opts.signal;
     let lastError = null;
     for (const base of bases()) {
@@ -123,6 +175,38 @@ const API = (() => {
       }
     }
     throw lastError || new Error('All API backends failed');
+  }
+
+  async function get(path, opts = {}) {
+    const cacheable = !opts.signal && typeof path === 'string' && SWR_PATH_RE.test(path);
+    if (!cacheable) return fetchFresh(path, opts);
+
+    const hit = swrRead(path);
+    if (hit) {
+      // Fresh: return immediately. Stale: return immediately AND refresh in the
+      // background (deduped through the same in-flight map).
+      if (Date.now() - hit.ts > SWR_FRESH_MS && !inflight.has(path)) {
+        const bg = fetchFresh(path)
+          .then((data) => {
+            swrWrite(path, data);
+            return data;
+          })
+          .catch(() => {})
+          .finally(() => inflight.delete(path));
+        inflight.set(path, bg);
+      }
+      return hit.data;
+    }
+
+    if (inflight.has(path)) return inflight.get(path);
+    const request = fetchFresh(path, opts)
+      .then((data) => {
+        swrWrite(path, data);
+        return data;
+      })
+      .finally(() => inflight.delete(path));
+    inflight.set(path, request);
+    return request;
   }
 
   return {

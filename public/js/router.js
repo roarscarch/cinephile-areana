@@ -34,7 +34,21 @@
   }
   // Markup helpers live in render.js — shared with the server's SSR pass so
   // pre-rendered HTML and client-rendered HTML can never drift apart.
-  const { card, animeCard, grid, skeletonRow, rowWithArrows, escapeHtml, homeView, TYPE_LABEL, posterImg } = Render;
+  const {
+    card,
+    animeCard,
+    grid,
+    skeletonRow,
+    rowWithArrows,
+    escapeHtml,
+    homeView,
+    TYPE_LABEL,
+    posterImg,
+    rankedCard,
+    wideCard,
+    bentoContent,
+    spotlightHero,
+  } = Render;
 
   // ---------------- helpers ----------------
   function el(html) {
@@ -73,6 +87,51 @@
 
   function scrollTop() {
     window.scrollTo({ top: 0 });
+    updateNavScroll();
+  }
+
+  // ---- lazy playback scripts ------------------------------------------------
+  // player.js (~58 KB) and torrent.js (~4 KB) used to be blocking <script> tags
+  // on every page. They are only needed on detail (warm-up) and watch pages,
+  // so inject them on demand and reuse the same promise thereafter.
+  function loadScript(src) {
+    return new Promise((resolve, reject) => {
+      const existing = document.querySelector(`script[data-lazy="${src}"]`);
+      if (existing) {
+        if (existing.dataset.loaded === '1') return resolve();
+        existing.addEventListener('load', () => resolve());
+        existing.addEventListener('error', () => reject(new Error('Failed to load ' + src)));
+        return;
+      }
+      const s = document.createElement('script');
+      s.src = src;
+      s.async = true;
+      s.dataset.lazy = src;
+      s.addEventListener('load', () => {
+        s.dataset.loaded = '1';
+        resolve();
+      });
+      s.addEventListener('error', () => {
+        s.remove();
+        reject(new Error('Failed to load ' + src));
+      });
+      document.head.appendChild(s);
+    });
+  }
+
+  let playerPromise = null;
+  function loadPlayer() {
+    if (window.Player) return Promise.resolve();
+    if (!playerPromise) {
+      playerPromise = Promise.all([
+        loadScript('/js/player.js?v=41'),
+        loadScript('/js/torrent.js?v=2').catch(() => {}),
+      ]).catch((err) => {
+        playerPromise = null; // allow retry after a transient failure
+        throw err;
+      });
+    }
+    return playerPromise;
   }
 
   // ---- watchlist (localStorage, per-user, no backend) ----
@@ -356,13 +415,13 @@
     else if (/^\/anime\/[\w-]+/.test(href)) startPrefetch(href, () => API.anime.info(href.split('/')[2]));
   }
 
-  function bindCards(scope) {
-    scope.querySelectorAll('.card[data-href]').forEach((cardEl) => {
-      cardEl.addEventListener('click', () => navigate(cardEl.dataset.href));
-      cardEl.addEventListener('mouseenter', () => prefetchMedia(cardEl.dataset.href), { passive: true, once: true });
-      cardEl.addEventListener('touchstart', () => prefetchMedia(cardEl.dataset.href), { passive: true, once: true });
-    });
-  }
+  // O(1) event delegation: ONE listener on #view handles every card, row arrow
+  // and hero thumbnail — including rows hydrated later. These two helpers used
+  // to attach per-element listeners on every hydration pass (4-6x duplicates
+  // per row); they are intentionally no-ops now and kept for call-site
+  // compatibility.
+  function bindCards() {}
+  function bindRowArrows() {}
 
   // While the browser is idle on the home page, quietly request page 1 of each
   // nav destination (Movies / TV / Top Rated / IMDb 7.5+ / Anime rows) so the
@@ -385,14 +444,138 @@
     else setTimeout(run, 1200);
   }
 
-  function bindRowArrows(scope) {
-    scope.querySelectorAll('.row-wrap').forEach((wrap) => {
-      const row = wrap.querySelector('.row');
-      const prev = wrap.querySelector('.prev');
-      const next = wrap.querySelector('.next');
-      prev.addEventListener('click', () => row.scrollBy({ left: -560, behavior: 'smooth' }));
-      next.addEventListener('click', () => row.scrollBy({ left: 560, behavior: 'smooth' }));
+  // (bindRowArrows is a no-op above — delegated listener handles arrows.)
+  view.addEventListener('click', (e) => {
+    const arrow = e.target.closest('.row-arrow');
+    if (arrow) {
+      const row = arrow.closest('.row-wrap')?.querySelector('.row');
+      if (row) row.scrollBy({ left: arrow.classList.contains('prev') ? -560 : 560, behavior: 'smooth' });
+      return;
+    }
+    const thumb = e.target.closest('.spot-thumb');
+    if (thumb) {
+      selectSpotlight(Number(thumb.dataset.spotIdx) || 0);
+      return;
+    }
+    const cardEl = e.target.closest('.card[data-href]');
+    if (cardEl) navigate(cardEl.dataset.href);
+  });
+  // Hover/touch prefetch (delegated, bubbling events).
+  view.addEventListener('mouseover', (e) => {
+    const cardEl = e.target.closest('.card[data-href]');
+    if (cardEl && !cardEl.dataset.prefetched) {
+      cardEl.dataset.prefetched = '1';
+      prefetchMedia(cardEl.dataset.href);
+    }
+  });
+  view.addEventListener('touchstart', (e) => {
+    const cardEl = e.target.closest('.card[data-href]');
+    if (cardEl && !cardEl.dataset.prefetched) {
+      cardEl.dataset.prefetched = '1';
+      prefetchMedia(cardEl.dataset.href);
+    }
+  }, { passive: true });
+
+  // ---------------- home spotlight hero ----------------
+  let spotlightState = null;
+  let spotlightTimer = null;
+
+  function spotlightMeta(item) {
+    const pills = [];
+    if (item.year) pills.push(`<span class="spot-pill">${escapeHtml(String(item.year).slice(0, 4))}</span>`);
+    if (item.rating) pills.push(`<span class="spot-pill rating">★ ${Number(item.rating).toFixed(1)}</span>`);
+    pills.push('<span class="spot-pill hd">HD</span>');
+    if (item.type === 'movie' || item.type === 'tv') pills.push(`<span class="spot-pill">${TYPE_LABEL[item.type]}</span>`);
+    return pills.join('');
+  }
+
+  function normalizeSpotItems(items) {
+    return (items || []).filter(Boolean).slice(0, 5).map((it) => {
+      const [type, id] = String(it.id || '').split('/');
+      const href = it.href || `/${type}/${id}`;
+      return {
+        title: it.title || '',
+        image: String(it.cover || it.image || '').replace('/w500/', '/w1280/'),
+        description: it.description || it.subtitle || 'Now streaming on Cinephiles Areana.',
+        rating: it.rating || 0,
+        year: it.releaseDate || it.year || '',
+        href,
+        watch: type === 'movie' || type === 'tv' ? `/watch/${type}/${id}` : href,
+        type,
+      };
     });
+  }
+
+  function spotDotsMarkup(list) {
+    return list
+      .map((it, i) => {
+        const thumb = String(it.image || '').replace('/w1280/', '/w342/').replace('/w500/', '/w342/');
+        return `<button class="spot-thumb${i === 0 ? ' active' : ''}" data-spot-idx="${i}" type="button" aria-label="Show ${escapeHtml(it.title)}">
+          ${thumb ? `<img src="${escapeHtml(thumb)}" alt="" loading="lazy" decoding="async" />` : ''}
+          <span class="spot-progress"><i></i></span>
+        </button>`;
+      })
+      .join('');
+  }
+
+  function selectSpotlight(idx) {
+    const state = spotlightState;
+    if (!state || !state.items.length) return;
+    const i = ((idx % state.items.length) + state.items.length) % state.items.length;
+    state.idx = i;
+    const item = state.items[i];
+    const hero = state.hero;
+    const bg = hero.querySelector('#spotBg');
+    if (bg) bg.style.backgroundImage = item.image ? `url("${item.image}")` : 'none';
+    const title = hero.querySelector('#spotTitle');
+    if (title) title.textContent = item.title;
+    const meta = hero.querySelector('#spotMeta');
+    if (meta) meta.innerHTML = spotlightMeta(item);
+    const desc = hero.querySelector('#spotDesc');
+    if (desc) desc.textContent = item.description;
+    const watchBtn = hero.querySelector('#spotWatch');
+    if (watchBtn) watchBtn.setAttribute('href', item.watch || item.href || '/');
+    const infoBtn = hero.querySelector('#spotInfo');
+    if (infoBtn) infoBtn.setAttribute('href', item.href || '/');
+    hero.querySelectorAll('.spot-thumb').forEach((dot, n) => dot.classList.toggle('active', n === i));
+  }
+
+  function startSpotlightTimer() {
+    clearInterval(spotlightTimer);
+    spotlightTimer = setInterval(() => {
+      if (!spotlightState) return;
+      selectSpotlight(spotlightState.idx + 1);
+    }, 8000);
+  }
+
+  function initHomeSpotlight(items) {
+    const hero = view.querySelector('#spotlightHero');
+    if (!hero) return;
+    destroySpotlight();
+    let list = items && items.length ? normalizeSpotItems(items) : [];
+    if (!list.length && hero.dataset.items) {
+      try {
+        const parsed = JSON.parse(hero.dataset.items);
+        if (Array.isArray(parsed)) list = parsed;
+      } catch (e) {}
+    }
+    if (!list.length) return;
+    spotlightState = { hero, items: list, idx: 0 };
+    const dots = hero.querySelector('#spotDots');
+    if (dots) dots.innerHTML = spotDotsMarkup(list);
+    selectSpotlight(0);
+    startSpotlightTimer();
+    if (!hero.dataset.spotBound) {
+      hero.dataset.spotBound = '1';
+      hero.addEventListener('mouseenter', () => clearInterval(spotlightTimer));
+      hero.addEventListener('mouseleave', () => startSpotlightTimer());
+    }
+  }
+
+  function destroySpotlight() {
+    clearInterval(spotlightTimer);
+    spotlightTimer = null;
+    spotlightState = null;
   }
 
   // ---------------- search dropdown ----------------
@@ -462,6 +645,8 @@
   // ---------------- nav ----------------
   function setActiveNav(route) {
     navLinks.querySelectorAll('a').forEach((a) => a.classList.toggle('active', a.dataset.nav === route));
+    const dock = document.getElementById('mobileDock');
+    if (dock) dock.querySelectorAll('a[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === route));
   }
 
   function openMobileSearch() {
@@ -474,6 +659,38 @@
   }
 
   document.getElementById('searchToggle').addEventListener('click', openMobileSearch);
+
+  // Mobile floating glass dock: search button opens the same overlay.
+  const dockSearchBtn = document.getElementById('dockSearchBtn');
+  if (dockSearchBtn) dockSearchBtn.addEventListener('click', openMobileSearch);
+
+  // Scroll-aware floating navbar: transparent over the home hero, frosted
+  // glass once scrolled (or on every non-home route).
+  const navEl = document.getElementById('nav');
+  function updateNavScroll() {
+    if (!navEl) return;
+    const onHome = location.pathname === '/' || location.pathname === '';
+    const y = window.scrollY || window.pageYOffset || 0;
+    const overHero = onHome && y < 40;
+    navEl.classList.toggle('over-hero', overHero);
+    navEl.classList.toggle('scrolled', !overHero);
+  }
+  window.addEventListener('scroll', updateNavScroll, { passive: true });
+
+  // Keyboard UX: `/` jumps to search, Escape dismisses search + overlays.
+  document.addEventListener('keydown', (e) => {
+    const tag = (e.target && e.target.tagName || '').toLowerCase();
+    const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable);
+    if (e.key === '/' && !typing) {
+      e.preventDefault();
+      const box = document.getElementById('searchBox');
+      if (box && getComputedStyle(box).display === 'none') box.classList.add('mobile-open');
+      searchInput.focus();
+    } else if (e.key === 'Escape') {
+      closeSearch();
+      closeMobileSearch();
+    }
+  });
 
   // Mobile navigation: on ≤760px the nav links collapse; this hamburger opens
   // them (so Movies/TV/Anime/Top Rated/IMDb are reachable on a phone).
@@ -528,9 +745,22 @@
         const items = (Array.isArray(payload) ? payload : payload.results || []).slice(0, 14);
         const sectionEl = scope.querySelectorAll('.section[data-row]')[rowIndex];
         if (!sectionEl) return;
-        sectionEl.querySelector('.row-wrap').outerHTML = rowWithArrows(items.map(card).join(''));
-        bindRowArrows(scope);
-        bindCards(scope);
+        const layout = sectionEl.dataset.layout || 'poster';
+        if (layout === 'bento') {
+          const wrap = sectionEl.querySelector('.row-wrap');
+          if (wrap) wrap.innerHTML = bentoContent(items);
+        } else if (layout === 'ranked') {
+          sectionEl.querySelector('.row-wrap').outerHTML = rowWithArrows(
+            items.slice(0, 10).map((item, i) => rankedCard(item, i + 1, i < 6)).join('')
+          );
+        } else if (layout === 'wide') {
+          sectionEl.querySelector('.row-wrap').outerHTML = rowWithArrows(items.slice(0, 12).map(wideCard).join(''));
+        } else {
+          sectionEl.querySelector('.row-wrap').outerHTML = rowWithArrows(
+            items.map((item, i) => card(item, rowIndex <= 1 && i < 8)).join('')
+          );
+        }
+        if (rowIndex === 0) initHomeSpotlight(items);
       })
       .catch((e) => {
         console.warn(endpoint, e);
@@ -539,7 +769,7 @@
 
   views.home = async () => {
     scrollTop();
-    setActiveNav(null);
+    setActiveNav('home');
     // The server pre-renders this view into the HTML (data-ssr-home on
     // <main>) — the rows are already painted, so skip the template and the
     // four fetches. The attribute is consumed once: navigating away and back
@@ -603,6 +833,9 @@
       // decide when they land.
       bindRowArrows(view);
       bindCards(view);
+      // hero is already painted server-side with its data-items payload
+      initHomeSpotlight();
+      updateNavScroll();
       // these three rendered as skeletons server-side (only the trending rows
       // block TTFB) — fill them in as their data lands
       hydrateHomeRow(view, '/top-imdb?type=movie&minVote=7.5', 2);
@@ -1093,9 +1326,13 @@
     setActiveNav('anime');
     destroyAnimeHls();
 
+    const playerReady = loadPlayer();
     let info = null;
     try {
       info = await API.anime.info(id);
+    } catch (e) {}
+    try {
+      await playerReady;
     } catch (e) {}
     const title = info ? info.title : 'Anime';
     const malId = info ? info.malId : null;
@@ -1243,6 +1480,7 @@
     // calls are deduped/bounded server-side; failures are irrelevant here.
     API.sources(mediaId).catch(() => {});
     API.subtitles(mediaId).catch(() => {});
+    loadPlayer().catch(() => {}); // warm the watch bundle in the background
 
     // If a hover/touch prefetched this page, reuse that exact request — the
     // detail data arrives with ZERO additional network wait. A failed prefetch
@@ -1467,10 +1705,19 @@
     scrollTop();
     setActiveNav(null);
 
+    // Start the playback bundle download in parallel with /info — by the time
+    // the player is constructed both are usually ready (no serial waterfall).
+    const playerReady = loadPlayer();
     let info = null;
     try {
       info = await API.info(mediaId);
     } catch (e) {}
+    try {
+      await playerReady;
+    } catch (e) {
+      view.innerHTML = `<div class="empty"><div class="big">⚠️</div><h3>Player failed to load</h3><p>${escapeHtml(e.message)}</p><a class="chip" style="display:inline-block;margin-top:16px" href="/">Back home</a></div>`;
+      return;
+    }
 
     const title = info ? info.title : type === 'movie' ? 'Movie' : 'TV Show';
     const epLabel = type === 'tv' && episodeId.includes('-')
@@ -2092,6 +2339,7 @@
   async function route() {
     stripLegacyHash();
     setCanonical();
+    destroySpotlight();
     const { parts, params } = parseRoute();
     destroyAnimeHls();
     stopActivePlayer();

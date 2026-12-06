@@ -7,7 +7,7 @@
 //  - API + /play: NEVER cached (auth'd tokens, range requests, live data)
 // Bump this name on every release that changes static assets — the activate
 // handler purges the old cache, so a stale SW cache can never outlive a deploy.
-const CACHE = 'cinephile-v62';
+const CACHE = 'cinephile-v66';
 // Versioned URLs to match what index.html actually requests (?v=20 for player) — precaching
 // the bare paths instead used to guarantee a MISS at runtime (the SW would
 // fetch /js/api.js?v=18 while holding /js/api.js), so the install downloaded
@@ -15,7 +15,10 @@ const CACHE = 'cinephile-v62';
 // /vendor/hls.min.js is deliberately NOT precached: ~400 KB that no browse/
 // search/home page needs — player.js lazy-loads it on the watch page, and that
 // fetch is cached here at runtime (static assets are cache-first).
-const SHELL = ['/', '/css/style.css?v=19', '/js/api.js?v=27', '/js/player.js?v=41', '/js/torrent.js?v=2', '/js/render.js?v=25', '/js/router.js?v=52', '/fonts/outfit-latin.woff2', '/manifest.webmanifest', '/icons/icon.svg'];
+const SHELL = ['/', '/css/style.css?v=23', '/js/api.js?v=28', '/js/render.js?v=28', '/js/router.js?v=55', '/fonts/outfit-latin.woff2', '/manifest.webmanifest', '/icons/icon.svg'];
+// /js/player.js and /js/torrent.js are intentionally NOT precached: they are
+// only needed on detail/watch pages, so they are cached at runtime on first
+// visit there (static assets below are cache-first).
 
 // everything the app fetches from our own API — network only.
 // (anime/* and collection/* are API data too — cache-first here would serve
