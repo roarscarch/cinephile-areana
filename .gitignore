@@ -9,3 +9,6 @@ screenshots/*
 .env*
 !.env.example
 .wrangler/
+
+# local-only source-maintenance notes (not published)
+SOURCES-MAINTENANCE.md

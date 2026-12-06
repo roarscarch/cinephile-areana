@@ -198,7 +198,7 @@ const VIDNEST_SECRET = process.env.VIDNEST_SECRET || '';
 const VIDNEST_ALPHABET = process.env.VIDNEST_ALPHABET || "RB0fpH8ZEyVLkv7c2i6MAJ5u3IKFDxlS1NTsnGaqmXYdUrtzjwObCgQP94hoeW+/=";
 
 const STREAM_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
 
 const PLAY_PROXY_DEFAULT = 'https://cinephile-play.cinephilia-areana.workers.dev';
 const PLAY_SIG_TTL_S = 2 * 3600; // signed play URLs live 2h (tokenized CDNs expire faster anyway)
@@ -608,8 +608,8 @@ function meowtvToResult(provider, data) {
     quality: data.quality || data.resolution || data.language || 'auto',
     isM3U8: /\.m3u8($|\?)|\/hls/i.test(url),
     headers: data.headers && Object.keys(data.headers).length ? data.headers : null,
-    referer: (data.headers && (data.headers.Referer || data.headers.referer)) || null,
-    origin: (data.headers && (data.headers.Origin || data.headers.origin)) || null,
+    referer: (data.headers && (data.headers.Referer || data.headers.referer)) || meowReferer(),
+    origin: (data.headers && (data.headers.Origin || data.headers.origin)) || meowOrigin(),
     lang: data.language || null,
     dub: data.language || null,
   };
@@ -633,7 +633,9 @@ async function resolveMeowtv({ type, id, season, episode, server }) {
   const baseOrder = cachedProvider
     ? [cachedProvider, ...ALL_MEOWTV.filter((provider) => provider.name !== cachedProvider.name)]
     : ALL_MEOWTV;
-  const order = baseOrder.filter((provider) => !isDead('meowtv', provider, key));
+  const order = baseOrder.filter(
+    (provider) => !isDead('meowtv', provider, key) && !(provider.movieOnly && type === 'tv')
+  );
   let lastError = null;
   const settled = await Promise.allSettled(
     order.map((provider) =>
@@ -1968,7 +1970,13 @@ async function resolveStream({ type, id, season, episode, server, skip, minDurat
   const cachedMeowtv = cachedMeowtvName && ALL_MEOWTV.find((provider) => provider.name === cachedMeowtvName);
   const meowtvOrder = (
     cachedMeowtv ? [cachedMeowtv, ...ALL_MEOWTV.filter((provider) => provider.name !== cachedMeowtv.name)] : ALL_MEOWTV
-  ).filter((provider) => !skipSet.has(provider.name) && !familyDown('meowtv') && !isDead('meowtv', provider, key));
+  ).filter(
+    (provider) =>
+      !skipSet.has(provider.name) &&
+      !familyDown('meowtv') &&
+      !isDead('meowtv', provider, key) &&
+      !(provider.movieOnly && type === 'tv')
+  );
   const ALL_BYSE = getByseProviders();
   const cachedByseName = byseCache.get(key);
   const cachedByse = cachedByseName && ALL_BYSE.find((provider) => provider.name === cachedByseName);

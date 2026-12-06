@@ -101,10 +101,15 @@ Useful greppable strings that have paid off:
 - Flow: `POST /streams/ticket` → `GET /streams/{type}/{id}[/{s}/{e}]?s={server}`
   with `X-Stream-Ticket` → encrypted JSON → `POST enc-dec.app/api/dec-meowtv`
   → `{ language, url, headers }` (HLS).
-- Servers: only `english` (movies + TV) and `acme` (TV only) carry titles;
-  `dcloud`/`tik`/`hindi` answer **410** on every title probed (2026-12), so
-  they're pruned from the race — that also cuts concurrent requests, which is
-  what triggers meowtv's per-IP throttle on `english`.
+- Servers (authoritative list from meowtv.ru's own JS bundle): `peak`
+  (movie-only), `dcloud`, `acme` (TV-only), `tik`/TCloud, `hindi`, `english`.
+  `peak` + `english` carry the most titles; `dcloud`/`tik`/`hindi` are 410 on
+  English catalogs (language/title-gated), so they're not raced by default —
+  fewer concurrent requests also avoids meowtv's per-IP throttle.
+- Header quirks: the stream CDN checks **Origin/Referer `https://meowtv.ru`**
+  and a **recent Chrome UA** — an old UA version gets a misleading `403
+  "Forbidden Origin"`. The resolver falls back to the family referer/origin and
+  the proxies now send Chrome/137.
 - Bonus: a subtitle endpoint `GET /subs/{type}/{id}[/{s}/{e}]` serving VTT —
   used as the subtitle fallback now that Peachify's subs are gone.
 
@@ -355,6 +360,11 @@ tracked **per title**, not globally:
   working. Prefer self-contained crypto when adding sources.
 - **Edge ≠ Node.** Cloudflare Workers have no `Buffer`, `axios`, or Node
   `crypto`, and tight CPU/metadata budgets. Always test both runtimes.
+- **A 403 can be about the caller, not the source.** Watch for per-host rules
+  on UA version (`Chrome/126` vs `/137`), Origin/Referer, egress ASN (CF vs
+  AWS), and rate limits — the status text often lies ("Forbidden Origin" can
+  simply mean throttled). Those servers are alive and fixable in the proxy
+  layer; a 502/000 is usually the provider's own backend/host.
 - **Only stream what you have the right to.** This project is a frontend that
   talks to third-party embed endpoints; that is a legal/ethical decision the
   operator makes. The software itself does not host or store any media.

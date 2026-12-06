@@ -238,7 +238,8 @@ export class CinephileHQ {
     });
   }
 
-  async fetchEpisodeServers() {
+  async fetchEpisodeServers(episodeId, mediaId) {
+    const type = String(mediaId || '').split('/')[0];
     const { loadUpstreams } = await import('./upstreams.js');
     const t = loadUpstreams(this.env);
     // Cinejoy's lineup is discovered live (servers rotate); the bundled config
@@ -253,7 +254,9 @@ export class CinephileHQ {
       ...t.families.vidcore.providers,
       ...getHexaProviders(this.env),
       ...getVidlinkProviders(this.env),
-    ].map((s) => ({ name: s.name }));
+    ]
+      .filter((s) => !(s.movieOnly && type === 'tv'))
+      .map((s) => ({ name: s.name }));
   }
 
   /**

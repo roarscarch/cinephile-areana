@@ -279,8 +279,11 @@ class CinephileHQ {
 
   // ---- servers & sources ----
 
-  async fetchEpisodeServers() {
-    return (await SERVERS()).map((server) => ({ name: server.name }));
+  async fetchEpisodeServers(episodeId, mediaId) {
+    const type = String(mediaId || '').split('/')[0];
+    return (await SERVERS())
+      .filter((server) => !(server.movieOnly && type === 'tv'))
+      .map((server) => ({ name: server.name }));
   }
 
   /**

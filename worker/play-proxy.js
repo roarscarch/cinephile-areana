@@ -9,7 +9,7 @@
 // No Node APIs — pure Web Standards (fetch, Request, Response, caches).
 
 const STREAM_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
 
 // Some CDNs (vidlink's hakunaymatata) treat browser-like clients as hotlinkers:
 // Chrome UA + any Referer -> 429, Chrome UA without Referer -> 428, but a

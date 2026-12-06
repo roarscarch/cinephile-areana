@@ -21,9 +21,14 @@
         {
           "name": "acme",
           "slug": "acme"
+        },
+        {
+          "name": "peak",
+          "slug": "peak",
+          "movieOnly": true
         }
       ],
-      "_note": "Only english (movies+TV) and acme (TV only) carry titles; dcloud/tik/hindi return 410 on every title probed, so they are not raced (fewer concurrent requests also avoids the english per-IP throttle)."
+      "_note": "Real lineup from meowtv.ru's own bundle: peak (movie-only), dcloud, acme (TV-only), tik/TCloud, hindi, english. peak + english carry the most titles; dcloud/tik/hindi are per-title/language gated (410 on English catalogs)."
     },
     "byse": {
       "api": "https://0123movie.space",

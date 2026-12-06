@@ -108,7 +108,7 @@ export const VIDCORE_PROVIDERS = (bundledTable.families.vidcore && bundledTable.
 
 const PEACHIFY_REFERER = 'https://peachify.top/';
 const STREAM_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
 
 const PROBE_TIMEOUT_MS = 15000;
 const PROBE_STREAM_TIMEOUT_MS = 8000;
@@ -662,8 +662,8 @@ function meowtvToResult(provider, data) {
     quality: data.quality || data.resolution || data.language || 'auto',
     isM3U8: /\.m3u8($|\?)|\/hls/i.test(url),
     headers,
-    referer: (headers && (headers.Referer || headers.referer)) || null,
-    origin: (headers && (headers.Origin || headers.origin)) || null,
+    referer: (headers && (headers.Referer || headers.referer)) || meowReferer(env),
+    origin: (headers && (headers.Origin || headers.origin)) || meowOrigin(env),
     lang: data.language || null,
     dub: data.language || null,
   };
@@ -681,7 +681,9 @@ export async function resolveMeowtv(env, { type, id, season, episode, server }) 
   const key = titleKey(type, id, season, episode);
   const cachedName = meowtvCache.get(key);
   const cached = cachedName && ALL.find((candidate) => candidate.name === cachedName);
-  const order = (cached ? [cached, ...ALL.filter((p) => p.name !== cached.name)] : ALL).filter((p) => !isDead('meowtv', p, key));
+  const order = (cached ? [cached, ...ALL.filter((p) => p.name !== cached.name)] : ALL).filter(
+    (p) => !isDead('meowtv', p, key) && !(p.movieOnly && type === 'tv')
+  );
   let lastError = null;
   const settled = await Promise.allSettled(
     order.map((p) => fetchMeowtvProvider(env, p, type, id, season, episode).then((payload) => meowtvToResult(p, payload)))
@@ -1592,7 +1594,11 @@ export async function resolveStream(env, { type, id, season, episode, server, sk
   const cachedMeowtvName = meowtvCache.get(key);
   const cachedMeowtv = cachedMeowtvName && ALL_MEOW.find((candidate) => candidate.name === cachedMeowtvName);
   const meowtvOrder = (cachedMeowtv ? [cachedMeowtv, ...ALL_MEOW.filter((p) => p.name !== cachedMeowtv.name)] : ALL_MEOW).filter(
-    (provider) => !skipSet.has(provider.name) && !familyDown('meowtv') && !isDead('meowtv', provider, key)
+    (provider) =>
+      !skipSet.has(provider.name) &&
+      !familyDown('meowtv') &&
+      !isDead('meowtv', provider, key) &&
+      !(provider.movieOnly && type === 'tv')
   );
   const ALL_CINEJOY = await listCinejoyProviders(env);
   const cachedCinejoyName = cinejoyCache.get(key);

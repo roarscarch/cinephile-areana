@@ -10,6 +10,7 @@ function normalizeFamily(raw) {
     ? fam.providers
         .filter((p) => p && (p.name || p.slug || p.path))
         .map((p) => ({
+          ...p,
           name: String(p.name || p.slug || p.path),
           ...(p.slug ? { slug: String(p.slug) } : {}),
           ...(p.path ? { path: String(p.path) } : {}),
