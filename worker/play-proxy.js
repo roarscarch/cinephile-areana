@@ -37,6 +37,29 @@ function hexToBytes(hex) {
   for (let i = 0; i < out.length; i++) out[i] = parseInt(h.slice(i * 2, i * 2 + 2), 16);
   return out;
 }
+function bytesToHex(bytes) {
+  return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+async function importSignKey(env) {
+  if (!env || !env.PLAY_SIGNING_KEY) return null;
+  try {
+    return await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(env.PLAY_SIGNING_KEY),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+  } catch {
+    return null;
+  }
+}
+async function signTarget(key, target, referer, origin, exp) {
+  if (!key || !exp) return '';
+  const msg = `${target}\n${referer || ''}\n${origin || ''}\n${exp}`;
+  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(msg));
+  return bytesToHex(new Uint8Array(sig));
+}
 async function sigStatus(env, target, referer, origin, exp, sig) {
   if (!env.PLAY_SIGNING_KEY) return 'no-key';
   if (!exp || !sig) return 'missing';
@@ -89,41 +112,47 @@ function looksLikePlaylistBytes(buf) {
 
 // Rewrite every media URL in a playlist to ride this Worker.
 // workerOrigin = e.g. https://cinephile-play.xxx.workers.dev
-// auth = { exp, sig } inherited from the parent request so child segment
-// fetches pass signature enforcement too (same 2h window).
-function rewritePlaylist(text, playlistUrl, referer, origin, workerOrigin, auth = null) {
-  const toPlay = (rawUrl) => {
+// Each child URL gets its OWN exp/sig: the HMAC covers the target URL, so
+// copying the parent's signature onto child segments would always fail
+// verification once REQUIRE_SIGNED=1. An unsigned parent in warn mode still
+// gets signed children so enforcement can be enabled without a flag day.
+async function rewritePlaylist(text, playlistUrl, referer, origin, workerOrigin, key = null, exp = '') {
+  const toPlay = async (rawUrl) => {
     try {
       const abs = new URL(rawUrl, playlistUrl).href;
       const params = new URLSearchParams({ ref: referer });
       if (origin) params.set('origin', origin);
       params.set('url', abs);
-      if (auth && auth.exp && auth.sig) {
-        params.set('exp', auth.exp);
-        params.set('sig', auth.sig);
+      if (key && exp) {
+        const sig = await signTarget(key, abs, referer, origin, exp);
+        if (sig) {
+          params.set('exp', exp);
+          params.set('sig', sig);
+        }
       }
       return `${workerOrigin}/play?${params.toString()}`;
     } catch {
       return null;
     }
   };
-  return text
-    .split('\n')
-    .map((line) => {
+  const lines = text.split('\n');
+  const out = await Promise.all(
+    lines.map(async (line) => {
       const trimmed = line.trim();
       if (!trimmed) return line;
       if (trimmed.startsWith('#')) {
-        if (/URI="/i.test(trimmed)) {
-          return line.replace(/URI="([^"]+)"/g, (fullMatch, embeddedUrl) => {
-            const rewritten = toPlay(embeddedUrl);
-            return rewritten ? `URI="${rewritten}"` : fullMatch;
-          });
+        if (!/URI="/i.test(trimmed)) return line;
+        let result = line;
+        for (const match of [...trimmed.matchAll(/URI="([^"]+)"/g)]) {
+          const rewritten = await toPlay(match[1]);
+          if (rewritten) result = result.replace(match[0], `URI="${rewritten}"`);
         }
-        return line;
+        return result;
       }
-      return toPlay(trimmed) || line;
+      return (await toPlay(trimmed)) || line;
     })
-    .join('\n');
+  );
+  return out.join('\n');
 }
 
 function corsHeaders(extra = {}) {
@@ -203,7 +232,9 @@ export default {
       } catch {}
       return res;
     };
-    const childAuth = exp && sig ? { exp, sig } : null;
+    // Child URLs need their own signatures; reuse the parent's 2h window
+    // when it has one, otherwise mint a fresh 2h window (warn mode).
+    const childExp = /^\d+$/.test(exp) ? exp : String(Math.floor(Date.now() / 1000) + 2 * 3600);
 
     const cache = caches.default;
     const range = request.headers.get('Range');
@@ -244,7 +275,8 @@ export default {
       // 2a. Header says playlist — rewrite, cache, serve.
       if (contentType.includes('mpegurl') || contentType.includes('m3u8')) {
         const text = await upstream.text();
-        const rewritten = rewritePlaylist(text, target, referer, origin, workerOrigin, childAuth);
+        const signKey = await importSignKey(env);
+        const rewritten = await rewritePlaylist(text, target, referer, origin, workerOrigin, signKey, childExp);
         const res = mark(
           new Response(rewritten, {
             headers: corsHeaders({
@@ -279,13 +311,15 @@ export default {
       // with relative paths). Buffer (bounded) and sniff for #EXTM3U.
       const buf = new Uint8Array(await upstream.arrayBuffer());
       if (buf.length <= PLAYLIST_MAX_BYTES && looksLikePlaylistBytes(buf)) {
-        const rewritten = rewritePlaylist(
+        const signKey = await importSignKey(env);
+        const rewritten = await rewritePlaylist(
           new TextDecoder().decode(buf),
           target,
           referer,
           origin,
           workerOrigin,
-          childAuth
+          signKey,
+          childExp
         );
         const res = new Response(rewritten, {
           headers: corsHeaders({
