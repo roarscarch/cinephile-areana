@@ -13,8 +13,8 @@ compatibility_date = "2026-09-01"
 workers_dev = true
 
 [vars]
-PRIMARY = "https://cinephiles-areana.vercel.app"
-FALLBACK = "https://cinephile-areana.pages.dev"
+PRIMARY = "https://cinephile-areana.pages.dev"
+FALLBACK = "https://cinephiles-areana.vercel.app"
 PLAY_WORKER = "https://cinephile-play.cinephilia-areana.workers.dev"
 
 # ---- Phase 2: bind the domain (requires cinephilia.in as a Cloudflare zone) ----

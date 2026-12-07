@@ -1603,9 +1603,13 @@ export async function resolveStream(env, { type, id, season, episode, server, sk
   const ALL_CINEJOY = await listCinejoyProviders(env);
   const cachedCinejoyName = cinejoyCache.get(key);
   const cachedCinejoy = cachedCinejoyName && ALL_CINEJOY.find((candidate) => candidate.name === cachedCinejoyName);
-  const cinejoyOrder = (cachedCinejoy ? [cachedCinejoy, ...ALL_CINEJOY.filter((p) => p.name !== cachedCinejoy.name)] : ALL_CINEJOY).filter(
+  const allowOriginProxy = env.ALLOW_ORIGIN_PLAY_PROXY === '1';
+  const cinejoyOrderFull = (cachedCinejoy ? [cachedCinejoy, ...ALL_CINEJOY.filter((p) => p.name !== cachedCinejoy.name)] : ALL_CINEJOY).filter(
     (provider) => !skipSet.has(provider.name) && !familyDown('cinejoy') && !isDead('cinejoy', provider, key)
   );
+  const cinejoyOrder = allowOriginProxy
+    ? cinejoyOrderFull
+    : cinejoyOrderFull.filter((provider) => /^polaris$/i.test(String(provider.name || '')));
   const metaPromise = cinejoyOrder.length ? fetchTitleMeta(env, type, id) : Promise.resolve(null);
   const ALL_VIDCORE = vidcoreProviders(env);
   const cachedVidcoreName = vidcoreCache.get(key);
@@ -1616,9 +1620,9 @@ export async function resolveStream(env, { type, id, season, episode, server, sk
   const hexaOrder = getHexaProviders(env).filter(
     (p) => !skipSet.has(p.name) && !familyDown('hexa') && !isDead('hexa', p, key)
   );
-  const vidlinkOrder = getVidlinkProviders(env).filter(
-    (p) => !skipSet.has(p.name) && !familyDown('vidlink') && !isDead('vidlink', p, key)
-  );
+  const vidlinkOrder = allowOriginProxy
+    ? getVidlinkProviders(env).filter((p) => !skipSet.has(p.name) && !familyDown('vidlink') && !isDead('vidlink', p, key))
+    : [];
   const outcome = await autoRace(
     env,
     peachifyOrder,

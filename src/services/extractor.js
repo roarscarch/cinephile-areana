@@ -1986,9 +1986,16 @@ async function resolveStream({ type, id, season, episode, server, skip, minDurat
   const ALL_CINEJOY = getCinejoyProviders();
   const cachedCinejoyName = cinejoyCache.get(key);
   const cachedCinejoy = cachedCinejoyName && ALL_CINEJOY.find((provider) => provider.name === cachedCinejoyName);
-  const cinejoyOrder = (
+  const allowOriginProxy = process.env.ALLOW_ORIGIN_PLAY_PROXY === '1';
+  const cinejoyOrderFull = (
     cachedCinejoy ? [cachedCinejoy, ...ALL_CINEJOY.filter((provider) => provider.name !== cachedCinejoy.name)] : ALL_CINEJOY
   ).filter((provider) => !skipSet.has(provider.name) && !familyDown('cinejoy') && !isDead('cinejoy', provider, key));
+  // Origin-proxied cinejoy CDNs (all but Polaris) reject Cloudflare egress, and
+  // streaming them through Vercel burns transfer/CPU — skip them in the auto
+  // race unless origin proxying is explicitly enabled.
+  const cinejoyOrder = allowOriginProxy
+    ? cinejoyOrderFull
+    : cinejoyOrderFull.filter((provider) => /^polaris$/i.test(String(provider.name || '')));
   const metaPromise = cinejoyOrder.length ? fetchTitleMeta(type, id) : Promise.resolve(null);
 
   const ALL_VIDCORE = getVidcoreProviders();
@@ -2000,9 +2007,11 @@ async function resolveStream({ type, id, season, episode, server, skip, minDurat
   const hexaOrder = getHexaProviders().filter(
     (provider) => !skipSet.has(provider.name) && !familyDown('hexa') && !isDead('hexa', provider, key)
   );
-  const vidlinkOrder = getVidlinkProviders().filter(
-    (provider) => !skipSet.has(provider.name) && !familyDown('vidlink') && !isDead('vidlink', provider, key)
-  );
+  const vidlinkOrder = allowOriginProxy
+    ? getVidlinkProviders().filter(
+        (provider) => !skipSet.has(provider.name) && !familyDown('vidlink') && !isDead('vidlink', provider, key)
+      )
+    : [];
 
   const outcome = await autoRace(
     peachifyOrder,
