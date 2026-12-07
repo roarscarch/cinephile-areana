@@ -1432,11 +1432,12 @@ export async function resolveVidcore(env, { type, id, season, episode, server })
 }
 
 // ---- auto race: first startable stream wins ----
-async function autoRace(env, peachifyOrder, vidnestOrder, meowtvOrder, cinejoyOrder, vidcoreOrder, hexaOrder, vidlinkOrder, key, opts) {
+async function autoRace(env, peachifyOrder, vidnestOrder, meowtvOrder, byseOrder, cinejoyOrder, vidcoreOrder, hexaOrder, vidlinkOrder, key, opts) {
   const candidates = [];
   for (const provider of peachifyOrder) candidates.push(['peachify', provider]);
   for (const provider of vidnestOrder) candidates.push(['vidnest', provider]);
   for (const provider of meowtvOrder) candidates.push(['meowtv', provider]);
+  for (const provider of byseOrder) candidates.push(['byse', provider]);
   for (const provider of cinejoyOrder) candidates.push(['cinejoy', provider]);
   for (const provider of vidcoreOrder) candidates.push(['vidcore', provider]);
   for (const provider of hexaOrder) candidates.push(['hexa', provider]);
@@ -1446,8 +1447,8 @@ async function autoRace(env, peachifyOrder, vidnestOrder, meowtvOrder, cinejoyOr
     if (!remaining) return resolve({ won: false, lastErr: {} });
     let finished = false;
     const lastErrors = {};
-    const failCounts = { peachify: 0, vidnest: 0, meowtv: 0, cinejoy: 0, vidcore: 0, hexa: 0, vidlink: 0 };
-    const familySizes = { peachify: peachifyOrder.length, vidnest: vidnestOrder.length, meowtv: meowtvOrder.length, cinejoy: cinejoyOrder.length, vidcore: vidcoreOrder.length, hexa: hexaOrder.length, vidlink: vidlinkOrder.length };
+    const failCounts = { peachify: 0, vidnest: 0, meowtv: 0, byse: 0, cinejoy: 0, vidcore: 0, hexa: 0, vidlink: 0 };
+    const familySizes = { peachify: peachifyOrder.length, vidnest: vidnestOrder.length, meowtv: meowtvOrder.length, byse: byseOrder.length, cinejoy: cinejoyOrder.length, vidcore: vidcoreOrder.length, hexa: hexaOrder.length, vidlink: vidlinkOrder.length };
     const finish = (outcome) => {
       if (!finished) {
         finished = true;
@@ -1463,7 +1464,11 @@ async function autoRace(env, peachifyOrder, vidnestOrder, meowtvOrder, cinejoyOr
           ? fetchMeowtvProvider(env, provider, opts.type, opts.id, opts.season, opts.episode).then((payload) =>
               meowtvToResult(provider, payload)
             )
-          : family === 'cinejoy'
+          : family === 'byse'
+            ? fetchByseConfig(env, { type: opts.type, id: opts.id, season: opts.season, episode: opts.episode, imdbId: opts.imdbId }).then((resolved) =>
+                byseToResult(provider, resolved)
+              )
+            : family === 'cinejoy'
             ? Promise.resolve(opts.metaPromise)
                 .then((meta) => fetchCinejoyProvider(env, provider, opts.type, opts.id, opts.season, opts.episode, meta))
                 .then((result) => cinejoyToResult(env, provider, result))
@@ -1471,9 +1476,17 @@ async function autoRace(env, peachifyOrder, vidnestOrder, meowtvOrder, cinejoyOr
               ? fetchVidcoreProvider(env, opts.type, opts.id, opts.season, opts.episode).then((payload) =>
                   vidcoreToResult(env, provider, payload)
                 )
-              : fetchVidnestProvider(env, provider, opts.type, opts.id, opts.season, opts.episode).then((payload) =>
-                  vidnestToResult(provider, payload)
-                )
+              : family === 'hexa'
+                ? fetchHexaSources(env, opts.type, opts.id, opts.season, opts.episode).then((payload) =>
+                    hexaToResult(env, provider, payload)
+                  )
+                : family === 'vidlink'
+                  ? fetchVidlinkSources(env, opts.type, opts.id, opts.season, opts.episode).then((payload) =>
+                      vidlinkToResult(provider, payload)
+                    )
+                  : fetchVidnestProvider(env, provider, opts.type, opts.id, opts.season, opts.episode).then((payload) =>
+                      vidnestToResult(provider, payload)
+                    )
       )
         .then((result) => {
           healFamily(family);
@@ -1524,7 +1537,9 @@ async function autoRace(env, peachifyOrder, vidnestOrder, meowtvOrder, cinejoyOr
                     ? providerCache
                     : outcome.family === 'meowtv'
                       ? meowtvCache
-                      : outcome.family === 'cinejoy'
+                      : outcome.family === 'byse'
+                        ? byseCache
+                        : outcome.family === 'cinejoy'
                         ? cinejoyCache
                         : outcome.family === 'vidcore'
                           ? vidcoreCache
@@ -1600,6 +1615,13 @@ export async function resolveStream(env, { type, id, season, episode, server, sk
       !isDead('meowtv', provider, key) &&
       !(provider.movieOnly && type === 'tv')
   );
+  const ALL_BYSE = byseProviders(env);
+  const cachedByseName = byseCache.get(key);
+  const cachedByse = cachedByseName && ALL_BYSE.find((candidate) => candidate.name === cachedByseName);
+  // Byse's device attestation + PoW burn too much edge CPU inside the
+  // concurrent race (error 1102s) — keep it explicit-server-only on Pages;
+  // the Node/Vercel race still includes it.
+  const byseOrder = [];
   const ALL_CINEJOY = await listCinejoyProviders(env);
   const cachedCinejoyName = cinejoyCache.get(key);
   const cachedCinejoy = cachedCinejoyName && ALL_CINEJOY.find((candidate) => candidate.name === cachedCinejoyName);
@@ -1628,6 +1650,7 @@ export async function resolveStream(env, { type, id, season, episode, server, sk
     peachifyOrder,
     vidnestOrder,
     meowtvOrder,
+    byseOrder,
     cinejoyOrder,
     vidcoreOrder,
     hexaOrder,

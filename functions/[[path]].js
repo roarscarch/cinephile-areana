@@ -15,7 +15,7 @@ import { signPlayUrl } from './lib/extractor.js';
 
 function signOrigins(env) {
   return new Set(
-    String(env.ALLOW_ORIGINS || 'cinephilia-vercel.vercel.app,cinephiles-areana.vercel.app,cinephile-areana.pages.dev,localhost,127.0.0.1')
+    String(env.ALLOW_ORIGINS || 'cinephilia.in,cinephilia-vercel.vercel.app,cinephiles-areana.vercel.app,cinephile-areana.pages.dev,localhost,127.0.0.1')
       .split(',')
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean)

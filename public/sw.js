@@ -7,7 +7,7 @@
 //  - API + /play: NEVER cached (auth'd tokens, range requests, live data)
 // Bump this name on every release that changes static assets — the activate
 // handler purges the old cache, so a stale SW cache can never outlive a deploy.
-const CACHE = 'cinephile-v70';
+const CACHE = 'cinephile-v71';
 // Versioned URLs to match what index.html actually requests — precaching the
 // bare paths instead used to guarantee a MISS at runtime (the SW would fetch
 // /js/api.js?v=18 while holding /js/api.js), so the install downloaded every
