@@ -44,7 +44,6 @@ export default {
     // Buffer the body once so we can retry it on the fallback.
     const body = hasBody ? await request.arrayBuffer() : undefined;
 
-    let lastErr = null;
     for (let i = 0; i < targets.length; i++) {
       const target = `${targets[i]}${url.pathname}${url.search}`;
       const headers = new Headers(request.headers);
@@ -67,22 +66,16 @@ export default {
         });
         clearTimeout(timer);
         // 5xx = backend problem → try the fallback. 2xx/3xx/4xx are definitive.
-        if (resp.status >= 500) {
-          lastErr = new Error(`backend ${i} -> ${resp.status}`);
-          continue;
-        }
-        const out = new Headers(resp.headers);
-        out.set('X-LB-Backend', targets[i]);
-        return new Response(resp.body, { status: resp.status, statusText: resp.statusText, headers: out });
+        if (resp.status >= 500) continue;
+        return new Response(resp.body, { status: resp.status, statusText: resp.statusText, headers: resp.headers });
       } catch (e) {
         clearTimeout(timer);
-        lastErr = e;
       }
     }
 
-    return new Response(
-      JSON.stringify({ error: 'All backends unavailable', detail: String((lastErr && lastErr.message) || 'unknown') }),
-      { status: 502, headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' } }
-    );
+    return new Response(JSON.stringify({ error: 'Bad gateway' }), {
+      status: 502,
+      headers: { 'Content-Type': 'application/json' },
+    });
   },
 };

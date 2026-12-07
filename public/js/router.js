@@ -7,18 +7,12 @@
   const searchDropdown = document.getElementById('searchDropdown');
 
   const GENRES = ['Action', 'Adventure', 'Comedy', 'Crime', 'Drama', 'Fantasy', 'Horror', 'Mystery', 'Romance', 'Sci-Fi', 'Thriller', 'War'];
-  // Canonical host for share links — always the main site so previews work
-  // even when browsing a mirror (the /watch meta route lives on Vercel).
-  const SHARE_ORIGIN = 'https://cinephilia.in';
-  // Playback ALWAYS goes to the dedicated Cloudflare play Worker (never the
-  // app origin), matching the movie player. Keeps video bytes on Cloudflare.
-  // Local dev (localhost/private LAN) uses the app's own /play route instead —
-  // residential-IP-only CDNs (vidcore) reject the Worker's datacenter IPs.
-  const PLAY_PROXY_BASE = (window.__PLAY_PROXY__ ?? (
-    /^(localhost|127\.|0\.0\.0\.0|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(location.hostname)
-      ? ''
-      : 'https://cinephile-play.cinephilia-areana.workers.dev'
-  )).replace(/\/$/, '');
+  // Deployment config is injected by the server. Mirrors keep share links on
+  // the canonical host while playback uses the configured Worker; local dev
+  // falls back to the app's own same-origin /play route.
+  const CFG = (typeof window !== 'undefined' && window.__CFG__) || {};
+  const SHARE_ORIGIN = String(CFG.shareOrigin || location.origin).replace(/\/$/, '');
+  const PLAY_PROXY_BASE = String(CFG.playProxyBase || '').replace(/\/$/, '');
   // Per-title server availability probe results, cached in memory for a short
   // TTL (page session). Kept out of localStorage — this is "which servers have
   // a source for THIS title right now", not a permanent record.
@@ -124,7 +118,7 @@
     if (window.Player) return Promise.resolve();
     if (!playerPromise) {
       playerPromise = Promise.all([
-        loadScript('/js/player.js?v=42'),
+        loadScript('/js/player.js?v=43'),
         loadScript('/js/torrent.js?v=2').catch(() => {}),
       ]).catch((err) => {
         playerPromise = null; // allow retry after a transient failure
@@ -804,7 +798,7 @@
     // Taste row (hidden until enough history; fills async)
     fillTasteRow();
 
-    // Anime row: its own catalog (AniList/Megaplay), so it is NOT part of the
+    // Anime row: its own catalog, so it is NOT part of the
     // TMDB data-row hydration below. Fetched independently and rendered with
     // animeCard when it lands. Runs for both SSR and client-render paths.
     // The fetch doubles as the '/anime' route prefetch — the promise lives in
@@ -981,7 +975,7 @@
     loadPage();
   };
 
-  // ---- anime (separate section: AniList metadata + Megaplay streams) ----
+  // ---- anime (separate section: catalog + streams) ----
   let animeHls = null;
   function destroyAnimeHls() {
     if (animeHls) {
@@ -994,6 +988,7 @@
   // replaced. MoviePlayer keeps its hls instance/torrent client alive until
   // explicitly destroyed, so route teardown covers those too.
   let activePlayer = null;
+  let watchCleanup = null;
   function stopActivePlayer() {
     try {
       view.querySelectorAll('video').forEach((v) => {
@@ -1013,12 +1008,13 @@
   function stripTags(html) {
     return String(html || '').replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
   }
-  // Route anime media through the Cloudflare play Worker with the Megaplay
-  // referer the CDN requires. Playback never touches the app origin (Vercel/
-  // Pages/LB) — the bytes come straight from the Worker.
+  // Route anime media through the play Worker with the referer the CDN
+  // requires. The server mints a signed play URL; this is only the fallback.
   function animePlayUrl(src, url) {
     if (!url || url.startsWith('/')) return url;
-    const params = new URLSearchParams({ ref: (src && src.referer) || 'https://megaplay.buzz/' });
+    if (src && src.play) return src.play;
+    const params = new URLSearchParams();
+    if (src && src.referer) params.set('ref', src.referer);
     if (src && src.origin) params.set('origin', src.origin);
     params.set('url', url);
     return `${PLAY_PROXY_BASE}/play?${params.toString()}`;
@@ -1402,7 +1398,7 @@
       // serves application/octet-stream, which browsers refuse for <track>.
       setupAnimeSubs(src, video, subsSelect);
 
-      // Intro skip (Megaplay gives seconds).
+      // Intro skip (upstream markers in seconds).
       const intro = src.intro;
       if (intro && Number.isFinite(intro.end) && intro.end > (intro.start || 0)) {
         skipBtn.hidden = false;
@@ -1698,6 +1694,16 @@
     const id = params.id;
     const episodeId = params.episodeId || '1-1';
     const mediaId = `${type}/${id}`;
+    let onDocClick = null;
+    let watchDisposed = false;
+    const cleanupWatch = () => {
+      watchDisposed = true;
+      if (onDocClick) document.removeEventListener('click', onDocClick);
+      window.removeEventListener('pagehide', cleanupWatch);
+      if (watchCleanup === cleanupWatch) watchCleanup = null;
+    };
+    watchCleanup = cleanupWatch;
+    window.addEventListener('pagehide', cleanupWatch, { once: true });
     // ?torrent=1 → peer-only test mode (skips servers, straight to torrent).
     try {
       window.__TORRENT_ONLY__ = params.torrent === '1';
@@ -2018,13 +2024,14 @@
     });
     volRange.addEventListener('input', () => player.setVolume(Number(volRange.value) / 100));
     player.shell.addEventListener('volume-change', (e) => syncVol(e.detail.volume));
-    document.addEventListener('click', (e) => {
+    onDocClick = (e) => {
       if (!volPop.contains(e.target) && !volBtn.contains(e.target)) volPop.hidden = true;
       if (!morePop.contains(e.target) && !moreBtn.contains(e.target)) {
         morePop.hidden = true;
         moreBtn.setAttribute('aria-expanded', 'false');
       }
-    });
+    };
+    if (!watchDisposed) document.addEventListener('click', onDocClick);
     syncVol(player.getVolume());
     shell.addEventListener('progress-resumed', (e) => toastMsg(`Resumed from ${fmtTime(e.detail.pos)}`));
     // Subtitle UI lives on the 'subtitles-ready' event: tracks arrive on their
@@ -2312,7 +2319,7 @@
     navigate(href);
   });
 
-  const CANONICAL_ORIGIN = 'https://cinephilia.in';
+  const CANONICAL_ORIGIN = SHARE_ORIGIN;
   function setCanonical() {
     try {
       let link = document.querySelector('link[rel="canonical"]');
@@ -2343,6 +2350,10 @@
     const { parts, params } = parseRoute();
     destroyAnimeHls();
     stopActivePlayer();
+    if (watchCleanup) {
+      try { watchCleanup(); } catch (e) {}
+      watchCleanup = null;
+    }
     // The SSR home markup only survives until the first navigation — any
     // other view replaces it, so the flag must not outlive that render
     // (otherwise a later home visit would skip its template and query DOM

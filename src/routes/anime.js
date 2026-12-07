@@ -5,6 +5,7 @@
 // handlers never overlap it.
 const { Router } = require('express');
 const anime = require('../services/anime');
+const { signPlayUrl } = require('../services/extractor');
 
 module.exports = function animeRoutes() {
   const router = Router();
@@ -75,7 +76,12 @@ module.exports = function animeRoutes() {
     const episode = parseInt(req.query.ep, 10) || 1;
     const dub = req.query.dub === '1' || req.query.dub === 'true';
     try {
-      res.json(await anime.resolveSources({ malId, episode, dub }));
+      const result = await anime.resolveSources({ malId, episode, dub });
+      if (result && result.url) {
+        const play = signPlayUrl({ url: result.url, referer: result.referer, origin: result.origin });
+        if (play) result.play = play;
+      }
+      res.json(result);
     } catch (e) {
       // Graceful empty result — the client falls back to sub, then shows a
       // clean message. Never leak raw upstream errors as a 500 to the player.

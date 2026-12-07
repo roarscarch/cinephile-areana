@@ -5,6 +5,8 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const crypto = require('crypto');
+process.env.PEACHIFY_KEY_HEX = process.env.PEACHIFY_KEY_HEX || '00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff';
+process.env.VIDNEST_ALPHABET = process.env.VIDNEST_ALPHABET || 'ZYXWVUTSRQPONMLKJIHGFEDCBAzyxwvutsrqponmlkjihgfedcba9876543210+/=';
 const {
   decryptPayload,
   vidnestDecode,

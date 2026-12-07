@@ -9,7 +9,7 @@
 // directly still worked.
 const test = require('node:test');
 const assert = require('node:assert');
-const { looksLikePlaylist, rewritePlaylist, PLAYLIST_MAX_BYTES } = require('../src/routes/stream');
+const { looksLikePlaylist, rewritePlaylist, PLAYLIST_MAX_BYTES, isSafePublicUrl } = require('../src/routes/stream');
 
 const MASTER = [
   '#EXTM3U',
@@ -78,4 +78,15 @@ test('rewritePlaylist: leaves non-URI # tags and absolute URLs intact', () => {
 test('playlist cap is generous enough for real masters but bounded', () => {
   assert.ok(PLAYLIST_MAX_BYTES >= 1024 * 1024, 'masters with many variants must fit');
   assert.ok(PLAYLIST_MAX_BYTES <= 16 * 1024 * 1024, 'must not buffer arbitrary binaries');
+});
+
+test('isSafePublicUrl: blocks localhost, private ranges, and non-HTTP schemes', () => {
+  for (const bad of [
+    'http://localhost/a', 'http://127.0.0.1/a', 'http://169.254.169.254/latest',
+    'http://10.0.0.1/a', 'http://192.168.1.1/a', 'http://172.20.1.1/a',
+    'http://[::1]/a', 'file:///etc/passwd', 'http://2130706433/a', 'http://0x7f000001/a',
+  ]) assert.strictEqual(isSafePublicUrl(bad), false, bad);
+  for (const good of ['https://example.com/a.m3u8', 'http://cdn.example.net/segment.ts']) {
+    assert.strictEqual(isSafePublicUrl(good), true, good);
+  }
 });

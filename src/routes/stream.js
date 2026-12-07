@@ -7,12 +7,6 @@
 // CORS-open and skip this.
 const { Router } = require('express');
 const { Readable } = require('stream');
-// Lazy: extractor throws at import when cipher keys are unset (tests, key-less
-// boots). Guard works unsigned until keys exist.
-let signPlayUrl = null;
-try {
-  ({ signPlayUrl } = require('../services/extractor'));
-} catch {}
 
 // High-performance O(1) LRU cache for proxied media segments.
 // HLS fragments (2-10s video, 0.5-4MB) hit memory on seek-back instead of upstream.
@@ -107,6 +101,22 @@ const PLAIN_UA = 'axios/1.7.0';
 const NO_REFERER_HOST = /(^|\.)hakunaymatata\.com$/i;
 function isNoRefererHost(host) {
   return NO_REFERER_HOST.test(String(host || ''));
+}
+
+function isSafePublicUrl(value) {
+  let url;
+  try { url = new URL(String(value)); } catch { return false; }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+  let host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host || host === 'localhost' || host.endsWith('.localhost')) return false;
+  if (host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.home.arpa')) return false;
+  if (host === '::1' || host === '::' || host.startsWith('::ffff:')) return false;
+  if (host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80')) return false;
+  if (/^127\./.test(host) || /^0\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host)) return false;
+  if (/^169\.254\./.test(host)) return false;
+  const m = host.match(/^172\.(\d+)\./);
+  if (m && Number(m[1]) >= 16 && Number(m[1]) <= 31) return false;
+  return true;
 }
 
 function rewritePlaylist(text, url, referer, origin) {
@@ -215,11 +225,14 @@ module.exports = function streamRoutes() {
   const router = Router();
 
   router.get('/play', async (req, res) => {
+    const { url, ref, origin } = req.query;
+    if (!url) return res.status(400).json({ error: 'url query parameter is required' });
+    if (!isSafePublicUrl(url)) return res.status(400).json({ error: 'Invalid or disallowed url' });
+
     // Option A guard: when PLAY_PROXY_BASE is set (Vercel), don't proxy bytes
     // here — 302 to the Cloudflare Worker so stale clients (cached player.js)
     // burn zero Fast Origin Transfer. Costs one tiny redirect, no video bytes.
-    // The redirect is signed when PLAY_SIGNING_KEY is set (Worker enforce
-    // mode); otherwise a plain redirect (local dev / pre-key deploys).
+    // The redirect is NEVER signed here; the Worker verifies its own HMAC.
     // Local dev / VPS leave PLAY_PROXY_BASE unset and proxy as before.
     const proxyBase = (process.env.PLAY_PROXY_BASE || '').replace(/\/$/, '');
     // Cinejoy's Light/Nebula/Sirius CDNs reject Cloudflare egress (404 /
@@ -227,21 +240,14 @@ module.exports = function streamRoutes() {
     // proxied HERE instead of redirected to the Worker. Scope the bypass to
     // cinejoy-referer requests only — everything else keeps the zero-Fast-
     // Origin-Transfer redirect.
-    const cinejoyProxy = /^https?:\/\/(www\.)?cinejoy\.pk\/?$/i.test(String(req.query.ref || ''));
+    const cinejoyProxy = /^https?:\/\/(www\.)?cinejoy\.pk\/?$/i.test(String(ref || ''));
     let noRefererProxy = false;
-    try { noRefererProxy = isNoRefererHost(new URL(String(req.query.url || '')).hostname); } catch {}
+    try { noRefererProxy = isNoRefererHost(new URL(String(url)).hostname); } catch {}
     if (proxyBase && !cinejoyProxy && !noRefererProxy) {
-      const { url, ref, origin } = req.query;
-      const signed =
-        url && signPlayUrl && signPlayUrl({ url, referer: ref, origin });
-      if (signed) return res.redirect(302, signed);
       return res.redirect(302, `${proxyBase}${req.originalUrl}`);
     }
 
-    const { url, ref, origin } = req.query;
-    if (!url) return res.status(400).json({ error: 'url query parameter is required' });
     const referer = ref || 'https://peachify.top/';
-    if (!/^https?:\/\//i.test(url)) return res.status(400).json({ error: 'Invalid url' });
 
     try {
       const range = req.headers.range;
@@ -281,6 +287,7 @@ module.exports = function streamRoutes() {
               ...(origin ? { Origin: origin } : {}),
               ...(range ? { Range: range } : {}),
             },
+        signal: AbortSignal.timeout(20000),
       });
       if (!upstream.ok && upstream.status !== 206) {
         return res.status(upstream.status).json({ error: `Upstream ${upstream.status}` });
@@ -333,3 +340,4 @@ module.exports.STREAM_UA = STREAM_UA;
 module.exports.looksLikePlaylist = looksLikePlaylist;
 module.exports.rewritePlaylist = rewritePlaylist;
 module.exports.PLAYLIST_MAX_BYTES = PLAYLIST_MAX_BYTES;
+module.exports.isSafePublicUrl = isSafePublicUrl;

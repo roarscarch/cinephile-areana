@@ -23,9 +23,11 @@ const tmdb = new TMDBService();
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 
+const SHARE_ORIGIN = (process.env.SHARE_ORIGIN || 'https://cinephilia.in').replace(/\/$/, '');
+
 // Optional runtime config: production deployments that want the shared API
-// proxy / mirror fallback opt in via env vars. Nothing is hardcoded in Git, so
-// a clone only ever talks to its own same-origin server.
+// proxy, play Worker, or mirror fallback opt in via env vars. A clone still
+// talks to its own same-origin server by default.
 const RUNTIME_CFG = (() => {
   const cfg = {};
   if (process.env.API_PROXY_URL) {
@@ -35,6 +37,15 @@ const RUNTIME_CFG = (() => {
   if (process.env.API_MIRRORS) {
     const mirrors = String(process.env.API_MIRRORS).split(',').map((u) => u.trim()).filter(Boolean);
     if (mirrors.length) cfg.mirrors = mirrors;
+  }
+  const playProxyBase = String(process.env.PLAY_PROXY_BASE || '').trim().replace(/\/$/, '');
+  if (playProxyBase) cfg.playProxyBase = playProxyBase;
+  if (SHARE_ORIGIN) cfg.shareOrigin = SHARE_ORIGIN;
+  const originFallback = String(process.env.ORIGIN_PROXY_FALLBACK || SHARE_ORIGIN || '').trim().replace(/\/$/, '');
+  if (originFallback) cfg.originProxyFallback = originFallback;
+  if (process.env.CORS_OPEN_HOSTS) {
+    const hosts = String(process.env.CORS_OPEN_HOSTS).split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
+    if (hosts.length) cfg.corsOpenHosts = hosts;
   }
   if (!Object.keys(cfg).length) return '';
   return `<script>window.__CFG__=${JSON.stringify(cfg).replace(/</g, '\\u003c')};</script>`;
@@ -131,6 +142,12 @@ app.get('/health', (req, res) => {
 //      through resolveStream (movie/550 + Breaking Bad S1E1). Slower (~2-10s)
 //      but proves end-to-end playability, not just config presence.
 app.get('/health/upstreams', async (req, res) => {
+  const adminToken = process.env.ADMIN_TOKEN;
+  const local = req.ip === '127.0.0.1' || req.ip === '::1' || req.ip === '::ffff:127.0.0.1';
+  const bearer = req.headers.authorization === `Bearer ${adminToken}`;
+  if (!local && (!adminToken || (req.query.token !== adminToken && !bearer))) {
+    return res.status(403).json({ error: 'Forbidden' });
+  }
   try {
     const { loadUpstreams, getBreakerSnapshot } = require('./services/upstreams');
     const ext = require('./services/extractor');
@@ -274,7 +291,6 @@ app.get('/', async (req, res, next) => {
 // (UA-split HTML poisoned the shared CDN cache — bot markup got served to
 // users.) The SPA boots and renders the view; the injected meta makes the
 // page crawlable. Hash URLs are legacy-only.
-const SHARE_ORIGIN = (process.env.SHARE_ORIGIN || 'https://cinephilia.in').replace(/\/$/, '');
 const escAttr = (s) =>
   String(s == null ? '' : s)
     .replace(/&/g, '&amp;')
@@ -363,8 +379,16 @@ const LISTING_META = {
   imdb75: { title: 'IMDb 7.5+ Movies — Cinephiles Areana', desc: 'Critically loved films rated 7.5 or higher.' },
   anime: { title: 'Anime — Cinephiles Areana', desc: 'Stream trending and popular anime, sub & dub.' },
 };
+// Only serve the SEO HTML shell on real page navigations (Accept: text/html
+// and no API query params like ?query= or ?page=). API fetch() calls fall
+// through via next() to the JSON routes mounted below.
+function wantsHtmlPage(req) {
+  if (req.query.query !== undefined || req.query.page !== undefined) return false;
+  return String(req.headers.accept || '').includes('text/html');
+}
 for (const [slug, meta] of Object.entries(LISTING_META)) {
-  app.get(`/${slug}`, (req, res) => {
+  app.get(`/${slug}`, (req, res, next) => {
+    if (!wantsHtmlPage(req)) return next();
     const url = `${SHARE_ORIGIN}/${slug}`;
     res.set('Cache-Control', SEO_CACHE).type('html').send(
       appPageWithMeta({
@@ -376,13 +400,15 @@ for (const [slug, meta] of Object.entries(LISTING_META)) {
     );
   });
 }
-app.get('/genre/:genre', (req, res) => {
+app.get('/genre/:genre', (req, res, next) => {
+  if (!wantsHtmlPage(req)) return next();
   const g = String(req.params.genre || '');
   const title = `${g} Movies — Cinephiles Areana`;
   const desc = `Stream ${g} movies free — no ads, no login.`;
   res.set('Cache-Control', SEO_CACHE).type('html').send(appPageWithMeta({ title, description: desc, url: `${SHARE_ORIGIN}/genre/${encodeURIComponent(g)}` }));
 });
-app.get('/search', (req, res) => {
+app.get('/search', (req, res, next) => {
+  if (!wantsHtmlPage(req)) return next();
   res.set('Cache-Control', SEO_CACHE).type('html').send(
     appPageWithMeta({ title: 'Search — Cinephiles Areana', description: 'Search movies, TV shows and anime.', url: `${SHARE_ORIGIN}/search`, noindex: true })
   );

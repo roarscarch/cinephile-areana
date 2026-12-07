@@ -12,8 +12,11 @@ const { Router } = require('express');
 const path = require('path');
 const { Readable } = require('stream');
 const { spawn } = require('child_process');
-const { STREAM_UA } = require('./stream');
+const { STREAM_UA, isSafePublicUrl } = require('./stream');
 const { listDownloads } = require('../services/4khdhub');
+
+const MAX_CONCURRENT_FFMPEG = 2;
+let activeFfmpeg = 0;
 
 module.exports = function downloadRoutes(tmdb) {
   const router = Router();
@@ -52,7 +55,7 @@ module.exports = function downloadRoutes(tmdb) {
   router.get('/download', (req, res) => {
     const { url, ref, title, hls, subs, ext } = req.query;
     if (!url) return res.status(400).json({ error: 'url query parameter is required' });
-    if (!/^https?:\/\//i.test(url)) return res.status(400).json({ error: 'Invalid url' });
+    if (!isSafePublicUrl(url)) return res.status(400).json({ error: 'Invalid or disallowed url' });
     const referer = ref || 'https://peachify.top/';
     const base = String(title || 'cinephiles-download')
       .replace(/[^\w\- ]+/g, '')
@@ -63,13 +66,27 @@ module.exports = function downloadRoutes(tmdb) {
       .split(',')
       .map((pair, index) => {
         const [trackUrl, ...rest] = pair.split('|');
-        if (!trackUrl || !/^https?:\/\//i.test(trackUrl)) return null;
+        if (!trackUrl || !isSafePublicUrl(trackUrl)) return null;
         return { url: trackUrl, label: rest.join('|').slice(0, 60) || `Subtitle ${index + 1}` };
       })
       .filter(Boolean)
       .slice(0, 12); // cap the track count — no point muxing 50 languages
     const remux = hls === '1' || tracks.length > 0;
     const safeExt = /^(mkv|mp4|avi|webm|mov|m4v)$/i.test(String(ext || '')) ? String(ext).toLowerCase() : null;
+
+    let releaseSlot = () => {};
+    if (remux) {
+      if (activeFfmpeg >= MAX_CONCURRENT_FFMPEG) {
+        return res.status(429).json({ error: 'Server busy remuxing other downloads — try again shortly' });
+      }
+      activeFfmpeg += 1;
+      let released = false;
+      releaseSlot = () => {
+        if (released) return;
+        released = true;
+        activeFfmpeg = Math.max(0, activeFfmpeg - 1);
+      };
+    }
 
     res.set({
       'Content-Disposition': `attachment; filename="${base}.${remux ? 'mp4' : (safeExt || path.extname(new URL(url).pathname).replace(/[^a-z0-9]/gi, '') || 'mp4')}"`,
@@ -82,7 +99,7 @@ module.exports = function downloadRoutes(tmdb) {
       // Range is forwarded so big files (4KHDHub REMUXes) resume instead of restarting.
       const upstreamHeaders = { Referer: referer, 'User-Agent': STREAM_UA };
       if (req.headers.range) upstreamHeaders.Range = req.headers.range;
-      fetch(url, { headers: upstreamHeaders })
+      fetch(url, { headers: upstreamHeaders, signal: AbortSignal.timeout(20000) })
         .then((upstream) => {
           if (!upstream.ok && upstream.status !== 206) return res.status(upstream.status).json({ error: `Upstream ${upstream.status}` });
           if (upstream.status === 206) res.status(206);
@@ -134,6 +151,7 @@ module.exports = function downloadRoutes(tmdb) {
       ffmpegProc.stderr.on('data', (chunk) => (stderr = (stderr + chunk).slice(-2048)));
       ffmpegProc.stdout.on('error', () => {});
       ffmpegProc.on('error', (spawnError) => {
+        releaseSlot();
         // ENOENT = ffmpeg not installed
         if (res.headersSent) return;
         res.status(spawnError.code === 'ENOENT' ? 503 : 502).json({
@@ -144,11 +162,12 @@ module.exports = function downloadRoutes(tmdb) {
         });
       });
       ffmpegProc.on('close', (code) => {
-        if (aborted) return;
-        if (res.headersSent) return res.end();
+        if (aborted) return; // slot was released by res.on('close')
+        if (res.headersSent) { releaseSlot(); return res.end(); }
         // failed before producing output: if subtitle inputs were involved,
         // one of them is probably dead — retry once without them
         if (includeSubs) return start(false);
+        releaseSlot();
         res.status(502).json({ error: `ffmpeg exited before producing output (code ${code}): ${stderr.slice(-400)}` });
       });
       ffmpegProc.stdout.pipe(res);
@@ -156,6 +175,7 @@ module.exports = function downloadRoutes(tmdb) {
 
     res.on('close', () => {
       aborted = true;
+      releaseSlot();
       if (ffmpegProc && !ffmpegProc.killed) ffmpegProc.kill();
     });
     start(tracks.length > 0);

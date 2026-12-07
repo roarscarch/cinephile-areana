@@ -6,9 +6,8 @@
 // /download (needs ffmpeg — 302s to the Vercel deployment, untouched),
 // rate limiter (Cloudflare edge absorbs it).
 //
-// Static assets + `/` fall through to env.ASSETS (Pages static), so the
-// frontend needs ZERO changes: api.js stays same-origin, player.js already
-// points at the play Worker.
+// Static assets fall through to env.ASSETS (Pages static); HTML responses get
+// the same window.__CFG__ injection as the Express app.
 
 import { CinephileHQ } from './lib/tmdb.js';
 import { fetchSubdlVtt } from './lib/subtitles.js';
@@ -37,6 +36,50 @@ function signOriginAllowed(env, request) {
 
 const PLAY_WORKER_DEFAULT = 'https://cinephile-play.cinephilia-areana.workers.dev';
 const DOWNLOAD_FALLBACK_DEFAULT = 'https://cinephilia-vercel.vercel.app';
+const SHARE_ORIGIN_DEFAULT = 'https://cinephilia.in';
+
+function runtimeCfg(env) {
+  const cfg = {};
+  if (env.API_PROXY_URL) {
+    const proxy = String(env.API_PROXY_URL).trim();
+    if (proxy) cfg.apiProxy = proxy;
+  }
+  if (env.API_MIRRORS) {
+    const mirrors = String(env.API_MIRRORS).split(',').map((u) => u.trim()).filter(Boolean);
+    if (mirrors.length) cfg.mirrors = mirrors;
+  }
+  const playProxyBase = String(env.PLAY_PROXY_BASE || PLAY_WORKER_DEFAULT).trim().replace(/\/$/, '');
+  if (playProxyBase) cfg.playProxyBase = playProxyBase;
+  const shareOrigin = String(env.SHARE_ORIGIN || SHARE_ORIGIN_DEFAULT).trim().replace(/\/$/, '');
+  if (shareOrigin) cfg.shareOrigin = shareOrigin;
+  const originFallback = String(env.ORIGIN_PROXY_FALLBACK || shareOrigin || '').trim().replace(/\/$/, '');
+  if (originFallback) cfg.originProxyFallback = originFallback;
+  if (env.CORS_OPEN_HOSTS) {
+    const hosts = String(env.CORS_OPEN_HOSTS).split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
+    if (hosts.length) cfg.corsOpenHosts = hosts;
+  }
+  return cfg;
+}
+
+function injectRuntimeCfg(html, env) {
+  const tag = `<script>window.__CFG__=${JSON.stringify(runtimeCfg(env)).replace(/</g, '\\u003c')};</script>`;
+  return html.includes('</head>') ? html.replace('</head>', `${tag}</head>`) : html;
+}
+
+async function serveAppHtml(env, url) {
+  const response = await env.ASSETS.fetch(new URL('/index.html', url));
+  if (!response.ok) return response;
+  const headers = new Headers(response.headers);
+  headers.delete('Content-Encoding');
+  headers.delete('Content-Length');
+  headers.delete('ETag');
+  headers.set('Content-Type', 'text/html; charset=utf-8');
+  headers.set('Cache-Control', 'no-cache');
+  return new Response(injectRuntimeCfg(await response.text(), env), {
+    status: response.status,
+    headers,
+  });
+}
 
 let flix = null;
 function getFlix(env) {
@@ -90,6 +133,8 @@ export async function onRequest({ request, env, params, next, waitUntil }) {
     });
   }
   if (request.method !== 'GET') return err('Method not allowed', 405);
+
+  const wantsHtml = String(request.headers.get('accept') || '').includes('text/html') && !q.has('query') && !q.has('page');
 
   try {
     const api = getFlix(env);
@@ -185,7 +230,7 @@ export async function onRequest({ request, env, params, next, waitUntil }) {
     }
 
     // ---- search ----
-    if (a === 'search' && seg.length === 1) {
+    if (a === 'search' && seg.length === 1 && !wantsHtml) {
       const query = q.get('query');
       if (!query) return err('Query parameter is required', 400);
       return json(await api.search(query, parseInt(q.get('page') || '1', 10)));
@@ -274,13 +319,13 @@ export async function onRequest({ request, env, params, next, waitUntil }) {
         b === 'movies' ? api.fetchTrendingMovies() : api.fetchTrendingTvShows()
       );
     }
-    if ((a === 'movies' || a === 'tv') && seg.length === 1) {
+    if ((a === 'movies' || a === 'tv') && seg.length === 1 && !wantsHtml) {
       const page = parseInt(q.get('page') || '1', 10);
       return cachedJson(request, ctx, 3600, async () =>
         a === 'movies' ? api.fetchMoviesByPage(page) : api.fetchTvShowsByPage(page)
       );
     }
-    if (a === 'genre' && seg.length === 2) {
+    if (a === 'genre' && seg.length === 2 && !wantsHtml) {
       const page = parseInt(q.get('page') || '1', 10);
       return cachedJson(request, ctx, 3600, async () => api.fetchByGenre(b, page));
     }
@@ -322,7 +367,12 @@ export async function onRequest({ request, env, params, next, waitUntil }) {
         const episode = parseInt(q.get('ep') || '1', 10) || 1;
         const dub = q.get('dub') === '1' || q.get('dub') === 'true';
         try {
-          return json(await anime.resolveSources({ malId, episode, dub }));
+          const result = await anime.resolveSources({ malId, episode, dub });
+          if (result && result.url) {
+            const play = await signPlayUrl(env, { url: result.url, referer: result.referer, origin: result.origin });
+            if (play) result.play = play;
+          }
+          return json(result);
         } catch (e) {
           return json({ url: null, isM3U8: false, subtitles: [], intro: null, outro: null, error: e.message });
         }
@@ -343,15 +393,15 @@ export async function onRequest({ request, env, params, next, waitUntil }) {
     // renders them (this is what makes the path URLs work on the CDN). Asset
     // paths (with a dot) and robots.txt fall through to static. ----
     const lastSeg = seg[seg.length - 1] || '';
-    if (seg.length > 0 && !lastSeg.includes('.')) {
+    if (seg.length === 0 || !lastSeg.includes('.')) {
       try {
-        return await env.ASSETS.fetch(new URL('/index.html', url));
+        return await serveAppHtml(env, url);
       } catch (e) {
         return next();
       }
     }
 
-    // ---- static passthrough (/, assets, sw.js, manifest, robots.txt) ----
+    // ---- static passthrough (assets, sw.js, manifest, robots.txt) ----
     return next();
   } catch (e) {
     // /sources-style graceful empty is handled above; anything else is a 500.

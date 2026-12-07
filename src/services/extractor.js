@@ -188,14 +188,14 @@ syncExportedProviderLists();
 // every title when first wired — re-probed 2026-08: working again, content-
 // gated per title like the rest). vidlink is still dead (502 HTML on every title).
 // NOTE: hosts/slugs live in config/upstreams.json now — see getVidnestProviders().
-const PEACHIFY_KEY_HEX = process.env.PEACHIFY_KEY_HEX || "d8f2a1b5e9c470814f6b2c3a5d8e7f901a2b3c4d5e3f7a8b9c0d1e2f3a4d5c6d";
+const PEACHIFY_KEY_HEX = process.env.PEACHIFY_KEY_HEX || '';
 // vidnest rotated their AES secret in 2026-10 (bundle constant "K3p8vQ2m...").
 // Old value F9k2mR8... no longer authenticates — GCM decrypt fails for every
 // provider, which is why /sources went empty. Response now also carries v:2.
 // The secret is deploy-time config (VIDNEST_SECRET) — never hardcoded.
 const VIDNEST_SECRET = process.env.VIDNEST_SECRET || '';
 // NOTE: VIDNEST_REFERER is defined above from config (let, refreshable).
-const VIDNEST_ALPHABET = process.env.VIDNEST_ALPHABET || "RB0fpH8ZEyVLkv7c2i6MAJ5u3IKFDxlS1NTsnGaqmXYdUrtzjwObCgQP94hoeW+/=";
+const VIDNEST_ALPHABET = process.env.VIDNEST_ALPHABET || '';
 
 const STREAM_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';

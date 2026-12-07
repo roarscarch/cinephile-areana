@@ -1,17 +1,14 @@
 // Video player: hls.js playback, subtitle tracks, server switching, skip-intro.
 const Player = (() => {
-  // CORS-open hosts play directly in the browser (verified probing for
-  // Access-Control-Allow-Origin + no Referer/Origin gating); everything else
-  // goes through /play. When every source on a server dies mid-playback,
-  // advance through the server list automatically (vidnest first — its API is
-  // the most reliable right now).
-  const CORS_OPEN_HOSTS = [
-    'eat-peach.sbs',             // (legacy)
-    '97bf1.com',                 // buzz
-    'cache.vdrk.site',           // vidnest subtitles
-    'sparkvid.workers.dev',      // vidxyz
-    'remoteconsultinggroup.site' // wolf/ngc — ACAO: *, plays headerless
-  ];
+  // CORS-open hosts play directly in the browser; everything else goes through
+  // /play. The allow-list is deployment config (window.__CFG__.corsOpenHosts),
+  // not source code, so provider CDNs are never baked into the public bundle.
+  // When every source on a server dies mid-playback, advance through the server
+  // list automatically.
+  const CFG = (typeof window !== 'undefined' && window.__CFG__) || {};
+  const CORS_OPEN_HOSTS = Array.isArray(CFG.corsOpenHosts)
+    ? CFG.corsOpenHosts.map((h) => String(h).trim().toLowerCase()).filter(Boolean)
+    : [];
   // Display names are compact on purpose (S1..S11) — upstream provider
   // identities stay out of the UI and buttons stay narrow. Numbering follows
   // a fixed alphabetical order so each server keeps its number across
@@ -20,22 +17,13 @@ const Player = (() => {
   const SERVER_ORDER = ['buzz', 'hollymoviehd', 'horizon', 'iron', 'multi', 'ngc', 'rogflix', 'spider', 'videasy', 'vidxyz', 'wolf'];
   const PROVIDER_LABELS = Object.fromEntries(SERVER_ORDER.map((n, i) => [n, `S${i + 1}`]));
 
-  // Option A: video bytes ride the Cloudflare Worker, not Vercel.
-  // Override with window.__PLAY_PROXY__ (e.g. in index.html) if the URL changes.
-  // Local dev (localhost/private LAN) proxies through the app's own /play route
-  // so residential-IP-only CDNs (vidcore) work — the Worker's datacenter IPs 403.
-  const PLAY_PROXY_BASE = (window.__PLAY_PROXY__ ?? (
-    /^(localhost|127\.|0\.0\.0\.0|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(location.hostname)
-      ? ''
-      : 'https://cinephile-play.cinephilia-areana.workers.dev'
-  )).replace(/\/$/, '');
+  // Video bytes ride the configured play Worker when one is supplied; local
+  // dev falls back to the app's own same-origin /play route.
+  const PLAY_PROXY_BASE = String(CFG.playProxyBase || '').replace(/\/$/, '');
 
-  // Some upstream CDNs (cinejoy's Light/Nebula/Sirius) reject Cloudflare
-  // egress but serve AWS fine, so their sources are flagged proxy:'origin' —
-  // they ride the app's own Node /play (Vercel) instead of the Worker. On the
-  // Cloudflare Pages mirror that Node proxy lives on the Vercel canonical
-  // domain; on Vercel/localhost it is same-origin.
-  const ORIGIN_PROXY_FALLBACK = 'https://cinephilia.in';
+  // Sources flagged proxy:'origin' must not use edge egress; route them through
+  // the canonical Node origin on mirror deployments, same-origin elsewhere.
+  const ORIGIN_PROXY_FALLBACK = String(CFG.originProxyFallback || '').replace(/\/$/, '');
   function originProxyBase() {
     return /\.pages\.dev$/i.test(location.hostname) ? ORIGIN_PROXY_FALLBACK : '';
   }
@@ -68,20 +56,19 @@ const Player = (() => {
   }
 
   // Direct CDNs need our /play proxy (referer + CORS); CORS-open hosts play
-  // direct. Sources carrying their OWN referer (buzz: ployan.me, multi:
-  // laika422mon, ngc: nextgencloudfabric, goodstream…) MUST keep it end to
-  // end — /play's peachify.top default 403/429s their segments. playableUrl
-  // forwards the source referer; /play's rewriter propagates it downstream.
+  // direct. Sources carrying their OWN referer MUST keep it end-to-end — a
+  // default referer 403/429s their segments. playableUrl forwards the source
+  // referer; /play's rewriter propagates it downstream.
   function playableUrl(url, referer, origin, src) {
-    // Local API routes (e.g. /subtitles/subdl?zip=…) are same-origin — fetch
-    // them directly. /play only proxies absolute http(s) URLs and would 400.
+    // Local API routes are same-origin — fetch them directly. /play only
+    // proxies absolute http(s) URLs and would 400.
     if (url.startsWith('/')) return url;
     if (isDirect(url, src)) return url;
-    // Origin-proxied sources (cinejoy Light/Nebula/Sirius) must NOT use the
-    // Worker — its Cloudflare egress is rejected by those CDNs. Route through
-    // the Node /play (Vercel locally / same-origin) instead.
+    // Origin-proxied sources must NOT use edge egress; route through the Node
+    // /play on the canonical origin (same-origin locally).
     if (src && src.proxy === 'origin') {
-      const oParams = new URLSearchParams({ ref: referer || 'https://cinejoy.pk/' });
+      const oParams = new URLSearchParams();
+      if (referer) oParams.set('ref', referer);
       if (origin) oParams.set('origin', origin);
       oParams.set('url', url);
       return `${originProxyBase()}/play?${oParams.toString()}`;
@@ -89,7 +76,8 @@ const Player = (() => {
     // Server-issued signed URL (from /sources): proves to the Worker this
     // request came from our player. Falls back to unsigned below.
     if (src && src.play) return src.play;
-    const params = new URLSearchParams({ ref: referer || 'https://peachify.top/' });
+    const params = new URLSearchParams();
+    if (referer) params.set('ref', referer);
     if (origin) params.set('origin', origin);
     params.set('url', url);
     return `${PLAY_PROXY_BASE}/play?${params.toString()}`;
@@ -101,12 +89,12 @@ const Player = (() => {
   async function signedSubUrl(url, referer, origin) {
     if (url.startsWith('/')) return url;
     if (isDirect(url, null)) return url;
-    const ref = referer || 'https://peachify.top/';
+    const ref = referer || '';
     const key = `${url}\n${ref}`;
     const hit = subSignCache.get(key);
     if (hit && hit.exp > Date.now() + 5 * 60 * 1000) return hit.play;
     const p = new URLSearchParams({ url });
-    p.set('ref', ref);
+    if (ref) p.set('ref', ref);
     if (origin) p.set('origin', origin);
     const r = await fetch(`/sign?${p.toString()}`);
     if (!r.ok) throw new Error(`sign ${r.status}`);
@@ -139,7 +127,7 @@ const Player = (() => {
   }
 
   // ---- subtitle helpers ----
-  // Subtitle CDNs (e.g. kaoline.workers.dev) rate-limit bursts and send no CORS
+  // Subtitle CDNs rate-limit bursts and send no CORS
   // headers, so we load ONE track at a time, on demand, through /play.
 
   function srtToVtt(srt) {
@@ -652,9 +640,8 @@ const Player = (() => {
       this._destroyTorrent(); // leaving peer mode (if active) for a server stream
       this._attachId = (this._attachId || 0) + 1;
       const attachId = this._attachId; // stale handlers from older attaches are ignored
-      // Forward the SOURCE's own referer (buzz: ployan.me, multi: laika422mon…)
-      // end-to-end — never the peachify default — or gated CDNs 403/429 the
-      // segments even though the master loaded fine.
+      // Forward the SOURCE's own referer end-to-end — never a default — or
+      // gated CDNs 403/429 the segments even though the master loaded fine.
       const url = playableUrl(src.url, src.referer, src.origin, src);
       this.hideLoading();
 
