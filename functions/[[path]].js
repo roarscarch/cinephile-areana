@@ -182,6 +182,8 @@ export async function onRequest({ request, env, params, next, waitUntil }) {
     });
   }
 
+  const [a, b, c, d] = seg;
+
   // ---- POST routes: community picks + presence (D1) ----
   if (request.method === 'POST') {
     try {
@@ -256,7 +258,6 @@ export async function onRequest({ request, env, params, next, waitUntil }) {
 
   try {
     const api = getFlix(env);
-    const [a, b, c, d] = seg;
 
     // ---- health ----
     if (seg.length === 1 && a === 'health') {
