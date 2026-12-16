@@ -27,7 +27,7 @@
       }
     }
   </script>
-  <meta name="theme-color" content="#0a0a12" />
+  <meta name="theme-color" content="#08080a" />
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
   <link rel="dns-prefetch" href="https://image.tmdb.org" />
@@ -38,7 +38,12 @@
        path, and the service worker caches it. crossorigin is required on font
        preloads even for same-origin files (font fetches are CORS-mode). -->
   <link rel="preload" href="/fonts/outfit-latin.woff2" as="font" type="font/woff2" crossorigin />
-  <link rel="stylesheet" href="/css/style.css?v=25" />
+  <!-- Instrument Serif (italic display titles) — loaded non-blocking -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;display=swap" media="print" onload="this.media='all'" />
+  <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;display=swap" /></noscript>
+  <link rel="stylesheet" href="/css/style.css?v=29" />
   <script>
     // The server SSRs the HOME view into <main id="view"> for every '/' request,
     // and the URL hash is never sent to the server — so on a deep link
@@ -57,6 +62,7 @@
   <div id="app">
     <header class="nav" id="nav">
       <a class="brand" href="/">Cinephiles Areana</a>
+      <span class="live-badge mono" id="liveBadge" hidden></span>
       <nav class="nav-links" id="navLinks">
         <a href="/movies" data-nav="movies">Movies</a>
         <a href="/tv-shows" data-nav="tv">TV Shows</a>
@@ -109,10 +115,10 @@
   <!-- hls.js, player.js and torrent.js are NOT here — they are lazy-loaded only
        when a detail/watch page opens (browse/search pages skip the parsing). -->
   <!-- ?v= busts the service-worker/HTTP caches on release — bump alongside sw.js CACHE -->
-  <script defer src="/js/api.js?v=29"></script>
+  <script defer src="/js/api.js?v=31"></script>
   <!-- render.js must load before router.js (shared SSR/client markup helpers) -->
-  <script defer src="/js/render.js?v=31"></script>
-  <script defer src="/js/router.js?v=57"></script>
+  <script defer src="/js/render.js?v=34"></script>
+  <script defer src="/js/router.js?v=61"></script>
   <script>
     // PWA: register the service worker (installable app + cached shell)
     if ('serviceWorker' in navigator) {

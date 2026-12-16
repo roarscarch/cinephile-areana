@@ -108,22 +108,24 @@
       </div>`;
   }
 
-  // Top 10 ranked card: oversized stroked number, poster to the right.
+  // Curated Folio plate: archival ledger entry — monospace index, hairline
+  // rule and rating above a sharp poster frame. No giant hollow numerals.
   function rankedCard(item, rank, eager = false) {
     const url = detailHref(item);
     const year = yearOf(item);
+    const idx = String(rank).padStart(2, '0');
     return `
-      <div class="card ranked-card" data-href="${url}">
-        <span class="rank-num" aria-hidden="true">${rank}</span>
-        <div class="ranked-body">
-          <div class="poster-wrap">
-            <span class="card-badge ${typeOf(item) === 'tv' ? 'tv' : 'movie'}">${TYPE_LABEL[typeOf(item)] || ''}</span>
-            ${posterImg(item.image, item.title, eager)}
-            ${item.rating ? `<span class="card-rating">★ ${Number(item.rating).toFixed(1)}</span>` : ''}
-          </div>
-          <div class="card-title">${esc(item.title)}</div>
-          ${year ? `<div class="card-year">${esc(String(year).slice(0, 4))}</div>` : ''}
+      <div class="card ranked-card folio" data-href="${url}">
+        <div class="folio-head mono">
+          <span class="folio-idx">${idx}</span>
+          <span class="folio-rule" aria-hidden="true"></span>
+          ${item.rating ? `<span class="folio-rate">★ ${Number(item.rating).toFixed(1)}</span>` : '<span class="folio-rate"></span>'}
         </div>
+        <div class="poster-wrap">
+          ${posterImg(item.image, item.title, eager)}
+        </div>
+        <div class="card-title">${esc(item.title)}</div>
+        ${year ? `<div class="card-year mono">${esc(String(year).slice(0, 4))}</div>` : ''}
       </div>`;
   }
 
@@ -162,7 +164,7 @@
       <div class="card bento-lead" data-href="${leadUrl}">
         ${leadBg ? `<div class="bento-bg" style="background-image:url(${esc(leadBg)})"></div>` : ''}
         <div class="bento-lead-body">
-          <span class="bento-kicker">Editor's pick</span>
+          <span class="bento-kicker mono">Critics' Folio</span>
           <div class="bento-title">${esc(lead.title)}</div>
           <div class="bento-meta">
             ${lead.rating ? `<span class="spot-pill rating">★ ${Number(lead.rating).toFixed(1)}</span>` : ''}
@@ -208,17 +210,19 @@
       </div>`;
   }
 
-  // Full-bleed cinematic spotlight hero + mini-poster dock. Renders with zero
-  // items too (skeleton) so the client can hydrate it after Row 0 lands.
+  // Split-stage hero ("Tonight's Screening"): asymmetric two-column stage —
+  // editorial copy left, framed 2:3 poster plinth right, numbered film-reel
+  // selector (01-05) along the bottom. Zero full-bleed backdrop blur.
   function spotlightHero(items) {
     const list = (items || []).filter(Boolean).slice(0, 5);
     const first = list[0] || {};
-    const bg = heroImage(first);
+    const poster = first.image || '';
     const dataAttr = list.length
       ? ` data-items="${esc(JSON.stringify(list.map((it) => ({
           title: it.title || '',
           image: heroImage(it),
-          description: it.description || it.subtitle || 'Now streaming on Cinephiles Areana.',
+          poster: it.image || thumbImage(it),
+          description: it.description || it.subtitle || 'Now screening in the projection room.',
           rating: it.rating || 0,
           year: yearOf(it),
           href: detailHref(it),
@@ -226,33 +230,62 @@
           type: typeOf(it),
         }))))}"`
       : '';
+    const total = String(Math.max(list.length, 1)).padStart(2, '0');
     const dots = list
       .map(
         (it, i) => `
-        <button class="spot-thumb${i === 0 ? ' active' : ''}" data-spot-idx="${i}" type="button" aria-label="Show ${esc(it.title)}">
+        <button class="spot-thumb reel-slot${i === 0 ? ' active' : ''}" data-spot-idx="${i}" type="button" aria-label="Show ${esc(it.title)}">
+          <span class="reel-num mono">${String(i + 1).padStart(2, '0')}</span>
           ${thumbImage(it) ? `<img src="${esc(thumbImage(it))}" alt="" loading="lazy" decoding="async" />` : ''}
-          <span class="spot-progress"><i></i></span>
         </button>`
       )
       .join('');
     return `
-      <section class="spotlight${list.length ? '' : ' is-empty'}" id="spotlightHero"${dataAttr}>
-        <div class="spotlight-bg" id="spotBg"${bg ? ` style="background-image:url(${esc(bg)})"` : ''}></div>
-        <div class="spotlight-vignette"></div>
-        <div class="spotlight-inner">
+      <section class="spotlight proj-hero${list.length ? '' : ' is-empty'}" id="spotlightHero"${dataAttr}>
+        <div class="proj-stage">
           <div class="spotlight-copy">
-            <span class="spotlight-kicker">Featured</span>
-            <h1 class="spotlight-title" id="spotTitle">${esc(first.title || '')}</h1>
-            <div class="spotlight-meta" id="spotMeta">${metaPills(first)}</div>
-            <p class="spotlight-desc" id="spotDesc">${esc(first.description || first.subtitle || 'Now streaming on Cinephiles Areana.')}</p>
+            <span class="spotlight-kicker mono" id="spotReel">REEL 01 / ${total}</span>
+            <span class="spotlight-eyebrow mono">Tonight's Screening</span>
+            <h1 class="spotlight-title serif" id="spotTitle">${esc(first.title || '')}</h1>
+            <div class="spotlight-meta mono" id="spotMeta">${metaPills(first)}</div>
+            <p class="spotlight-desc" id="spotDesc">${esc(first.description || first.subtitle || 'Now screening in the projection room.')}</p>
             <div class="spotlight-cta">
-              <a class="btn btn-primary" id="spotWatch" href="${list.length ? watchHref(first) : '/'}">▶ Watch Now</a>
-              <a class="btn btn-ghost" id="spotInfo" href="${list.length ? detailHref(first) : '/'}">More Info</a>
+              <a class="btn btn-primary proj-cta" id="spotWatch" href="${list.length ? watchHref(first) : '/'}">Watch Now</a>
+              <a class="btn btn-ghost proj-cta-ghost" id="spotInfo" href="${list.length ? detailHref(first) : '/'}">Programme Notes</a>
             </div>
           </div>
-          <div class="spotlight-dots" id="spotDots">${dots}</div>
+          <div class="proj-plinth" aria-hidden="true">
+            <div class="proj-poster-frame">
+              ${poster ? `<img id="spotPoster" src="${esc(poster)}" alt="" fetchpriority="high" decoding="async" />` : '<img id="spotPoster" alt="" decoding="async" />'}
+            </div>
+          </div>
         </div>
+        <div class="proj-reels">${dots}</div>
       </section>`;
+  }
+
+  // Community Picks card: viewer recommendation with mood tag, serif quote,
+  // author line and a live upvote. Vote state is applied by the router from
+  // localStorage (class `voted` disables repeat voting locally).
+  function pickCard(pick) {
+    if (!pick) return '';
+    const mediaId = pick.media_id || pick.mediaId || '';
+    const [type, id] = String(mediaId).split('/');
+    const url = type && id ? `/${type}/${id}` : '/';
+    const year = pick.release_year || pick.releaseYear || '';
+    const poster = pick.image ? esc(String(pick.image)) : '';
+    return `
+      <article class="card pick-card" data-href="${esc(url)}">
+        <div class="poster-wrap pick-poster">
+          ${poster ? `<img src="${poster}" alt="${esc(pick.title || '')}" loading="lazy" decoding="async" onerror="this.style.visibility='hidden'" />` : ''}
+        </div>
+        <div class="pick-body">
+          <span class="pick-mood mono">${esc(pick.mood || 'Hidden Gem')}</span>
+          <blockquote class="pick-note serif">&ldquo;${esc(pick.note || '')}&rdquo;</blockquote>
+          <div class="pick-by mono">&mdash; ${esc(pick.author || 'Anonymous')}${year ? ' &middot; ' + esc(String(year).slice(0, 4)) : ''}</div>
+          <button type="button" class="pick-vote mono" data-pick-id="${esc(pick.id)}" aria-label="Upvote this pick">▲ <span class="pick-votes">${Number(pick.votes) || 0}</span></button>
+        </div>
+      </article>`;
   }
 
   function genreStrip() {
@@ -312,7 +345,15 @@
   // each an array of items (server: real data; client: null → skeleton shimmer).
   function homeView(rows) {
     const r = rows || {};
-    const posterRow = (items, title, href, layout, eager) => {
+    const projHead = (num, label, title, href) => `
+          <div class="section-head proj-head">
+            <div class="proj-head-text">
+              <span class="sec-kicker mono">${num} / ${label}</span>
+              <h2 class="serif">${title}</h2>
+            </div>
+            ${href ? `<a class="see-all mono" href="${href}">See all</a>` : ''}
+          </div>`;
+    const posterRow = (items, title, href, layout, eager, kick = null) => {
       let content;
       if (!items) content = skeletonRow();
       else if (layout === 'ranked') content = items.slice(0, 10).map((item, i) => rankedCard(item, i + 1, i < 6)).join('');
@@ -320,14 +361,16 @@
       else content = items.slice(0, 14).map((item, i) => card(item, Boolean(eager) && i < 8)).join('');
       return `
         <section class="section" data-row data-layout="${layout || 'poster'}">
-          <div class="section-head"><h2>${title}</h2><a class="see-all" href="${href}">See all</a></div>
+          ${kick ? projHead(kick[0], kick[1], title, href) : `<div class="section-head"><h2>${title}</h2><a class="see-all" href="${href}">See all</a></div>`}
           ${rowWithArrows(content)}
         </section>`;
     };
-    const bentoRow = (items, title, href) => `
+    const bentoRow = (items, title, href, kick = null) => `
         <section class="section" data-row data-layout="bento">
-          <div class="section-head"><h2>${title}</h2><a class="see-all" href="${href}">See all</a></div>
-          <div class="row-wrap">${items ? bentoContent(items) : skeletonBento()}</div>
+          ${kick ? projHead(kick[0], kick[1], title, href) : `<div class="section-head"><h2>${title}</h2><a class="see-all" href="${href}">See all</a></div>`}
+          <div class="ledger">
+            <div class="row-wrap">${items ? bentoContent(items) : skeletonBento()}</div>
+          </div>
         </section>`;
     return `
       ${spotlightHero(r.trendingMovies)}
@@ -348,15 +391,25 @@
         <div class="section-head"><h2 id="tasteTitle">Picked for you</h2></div>
         ${rowWithArrows('')}
       </section>
-      ${posterRow(r.trendingMovies, 'Trending Movies', '/movies', 'ranked')}
-      ${posterRow(r.trendingTv, 'Trending TV Shows', '/tv-shows', 'poster', true)}
+      ${posterRow(r.trendingMovies, 'Most Watched', '/movies', 'ranked', false, ['01', 'Curated Index'])}
+      <section class="section picks-section" id="picksSection">
+        <div class="section-head proj-head">
+          <div class="proj-head-text">
+            <span class="sec-kicker mono">02 / Viewer Recommendations</span>
+            <h2 class="serif">Community Picks</h2>
+          </div>
+          <button type="button" class="btn btn-ghost pick-add" id="pickAddBtn">+ Recommend a Film</button>
+        </div>
+        <div class="picks-row" id="picksRow"><p class="picks-empty mono">Loading the projection room ledger…</p></div>
+      </section>
+      ${posterRow(r.trendingTv, 'Trending TV Shows', '/tv-shows', 'poster', true, ['03', 'Series'])}
       <section class="section" data-anime-row>
-        <div class="section-head"><h2>Trending Anime</h2><a class="see-all" href="/anime">See all</a></div>
+        ${projHead('04', 'Animation', 'Trending Anime', '/anime')}
         ${rowWithArrows(skeletonRow())}
       </section>
-      ${bentoRow(r.imdb75, "IMDb 7.5+ Critics' Picks", '/imdb75')}
-      ${posterRow(r.recent, 'Now Playing', '/movies', 'wide')}
-      ${posterRow(r.topRated, 'Top Rated', '/top-rated', 'poster')}`;
+      ${bentoRow(r.imdb75, "Critics' Folio", '/imdb75', ['05', 'IMDb 7.5+'])}
+      ${posterRow(r.recent, 'Now Playing', '/movies', 'wide', false, ['06', 'In Theaters'])}
+      ${posterRow(r.topRated, 'Top Rated', '/top-rated', 'poster', false, ['07', 'Top Rated'])}`;
   }
 
   return {
@@ -377,5 +430,6 @@
     skeletonBento,
     rowWithArrows,
     homeView,
+    pickCard,
   };
 });

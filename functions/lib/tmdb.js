@@ -86,6 +86,13 @@ export class CinephileHQ {
     });
   }
 
+
+  _today() { return new Date().toISOString().slice(0, 10); }
+  _isReleased(row) {
+    const d = row && (row.release_date || row.first_air_date);
+    return Boolean(d && typeof d === 'string' && d <= this._today());
+  }
+
   _img(path) {
     return path ? `${IMAGE_BASE}${path}` : null;
   }
@@ -120,11 +127,13 @@ export class CinephileHQ {
   async _discover(type, page, extra = {}) {
     const key = `discover:${type}:${page}:${JSON.stringify(extra)}`;
     return this._cached(key, 10 * 60 * 1000, async () => {
-      const data = await this.tmdbGet(`/discover/${type}`, { page, sort_by: 'popularity.desc', ...extra });
+      const today = this._today();
+      const dateParam = type === 'movie' ? 'primary_release_date.lte' : 'first_air_date.lte';
+      const data = await this.tmdbGet(`/discover/${type}`, { page, sort_by: 'popularity.desc', [dateParam]: today, ...extra });
       return {
         currentPage: data.page,
         hasNextPage: data.page < data.total_pages,
-        results: data.results.map((row) => this._item(type, row, type)),
+        results: data.results.filter((row) => this._isReleased(row)).map((row) => this._item(type, row, type)),
       };
     });
   }
@@ -133,7 +142,7 @@ export class CinephileHQ {
     return this._cached(`search:${query}:${page}`, 5 * 60 * 1000, async () => {
       const data = await this.tmdbGet('/search/multi', { query, page, include_adult: 'false' });
       const results = data.results
-        .filter((r) => r.media_type === 'movie' || r.media_type === 'tv')
+        .filter((r) => (r.media_type === 'movie' || r.media_type === 'tv') && this._isReleased(r))
         .map((row) => this._item(row.media_type, row, row.media_type));
       return { currentPage: data.page, hasNextPage: data.page < data.total_pages, results };
     });
@@ -143,15 +152,18 @@ export class CinephileHQ {
     return this._cached(`info:${mediaId}`, 15 * 60 * 1000, async () => {
       const [type, id] = mediaId.split('/');
       if (type !== 'movie' && type !== 'tv') throw new Error('Invalid media ID format');
-      const data = await this.tmdbGet(`/${type}/${id}`, { append_to_response: 'credits,recommendations,videos' });
+      const append = type === 'tv'
+        ? 'credits,recommendations,videos,external_ids,season/1,season/2,season/3,season/4,season/5,season/6,season/7,season/8,season/9,season/10'
+        : 'credits,recommendations,videos,external_ids';
+      const data = await this.tmdbGet(`/${type}/${id}`, { append_to_response: append });
       const title = data.title || data.name;
       const vids = ((data.videos && data.videos.results) || []).filter((v) => v.site === 'YouTube' && v.key);
       const trailer =
         (vids.find((v) => v.type === 'Trailer') || vids.find((v) => v.type === 'Teaser') || {}).key || null;
-      let imdbId = null;
-      try {
-        imdbId = await this._imdbId(type, id);
-      } catch (e) {}
+      let imdbId = (data.external_ids && data.external_ids.imdb_id) || null;
+      if (!imdbId) {
+        try { imdbId = await this._imdbId(type, id); } catch (e) {}
+      }
       const info = {
         id: `${type}/${data.id}`,
         title,
@@ -169,17 +181,20 @@ export class CinephileHQ {
         duration: type === 'movie' ? `${data.runtime || 0} min` : undefined,
         rating: data.vote_average || 0,
         recommendations: ((data.recommendations && data.recommendations.results) || [])
+          .filter((row) => this._isReleased(row))
           .slice(0, 12)
           .map((row) => this._item(type, row, type)),
       };
       if (type === 'tv') {
         const seasonCount = Math.min(data.number_of_seasons || 0, 10);
         const seasonResults = await Promise.all(
-          Array.from({ length: seasonCount }, (_, i) =>
-            this.tmdbGet(`/tv/${id}/season/${i + 1}`)
+          Array.from({ length: seasonCount }, (_, i) => {
+            const bundled = data[`season/${i + 1}`];
+            if (bundled && Array.isArray(bundled.episodes)) return bundled.episodes;
+            return this.tmdbGet(`/tv/${id}/season/${i + 1}`)
               .then((season) => season.episodes || [])
-              .catch(() => null)
-          )
+              .catch(() => null);
+          })
         );
         info.episodes = [];
         seasonResults.forEach((eps, i) => {
@@ -217,7 +232,7 @@ export class CinephileHQ {
     return this._cached(`collection:${collectionId}`, 15 * 60 * 1000, async () => {
       const data = await this.tmdbGet(`/collection/${parseInt(collectionId, 10)}`);
       const parts = (data.parts || [])
-        .filter((p) => p.release_date) // parts without dates (unreleased announcements) drop out
+        .filter((p) => this._isReleased(p)) // unreleased/future parts drop out
         .sort((a, b) => String(a.release_date).localeCompare(String(b.release_date)))
         .map((p) => ({
           id: `movie/${p.id}`,
@@ -368,7 +383,7 @@ export class CinephileHQ {
           return track;
         }
         const ctrl = new AbortController();
-        const timeoutId = setTimeout(() => ctrl.abort(), 5000);
+        const timeoutId = setTimeout(() => ctrl.abort(), 2200);
         try {
           const response = await fetch(track.url, { signal: ctrl.signal });
           if (!response.ok) return null;
@@ -384,7 +399,7 @@ export class CinephileHQ {
         return null;
       }
     };
-    const results = await Promise.all(subs.slice(0, 12).map(check));
+    const results = await Promise.all(subs.slice(0, 8).map(check));
     return results.filter(Boolean).slice(0, 6);
   }
 
@@ -494,28 +509,28 @@ export class CinephileHQ {
   async fetchRecentMovies() {
     return this._cached('recent:movies', 10 * 60 * 1000, async () => {
       const data = await this.tmdbGet('/movie/now_playing');
-      return data.results.slice(0, 20).map((row) => this._item('movie', row, 'movie'));
+      return data.results.filter((row) => this._isReleased(row)).slice(0, 20).map((row) => this._item('movie', row, 'movie'));
     });
   }
 
   async fetchRecentTvShows() {
     return this._cached('recent:tv', 10 * 60 * 1000, async () => {
       const data = await this.tmdbGet('/tv/on_the_air');
-      return data.results.slice(0, 20).map((row) => this._item('tv', row, 'tv'));
+      return data.results.filter((row) => this._isReleased(row)).slice(0, 20).map((row) => this._item('tv', row, 'tv'));
     });
   }
 
   async fetchTrendingMovies() {
     return this._cached('trending:movies', 10 * 60 * 1000, async () => {
       const data = await this.tmdbGet('/trending/movie/week');
-      return data.results.slice(0, 20).map((row) => this._item('movie', row, 'movie'));
+      return data.results.filter((row) => this._isReleased(row)).slice(0, 20).map((row) => this._item('movie', row, 'movie'));
     });
   }
 
   async fetchTrendingTvShows() {
     return this._cached('trending:tv', 10 * 60 * 1000, async () => {
       const data = await this.tmdbGet('/trending/tv/week');
-      return data.results.slice(0, 20).map((row) => this._item('tv', row, 'tv'));
+      return data.results.filter((row) => this._isReleased(row)).slice(0, 20).map((row) => this._item('tv', row, 'tv'));
     });
   }
 

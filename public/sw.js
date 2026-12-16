@@ -7,7 +7,7 @@
 //  - API + /play: NEVER cached (auth'd tokens, range requests, live data)
 // Bump this name on every release that changes static assets — the activate
 // handler purges the old cache, so a stale SW cache can never outlive a deploy.
-const CACHE = 'cinephile-v71';
+const CACHE = 'cinephile-v76';
 // Versioned URLs to match what index.html actually requests — precaching the
 // bare paths instead used to guarantee a MISS at runtime (the SW would fetch
 // /js/api.js?v=18 while holding /js/api.js), so the install downloaded every
@@ -15,7 +15,7 @@ const CACHE = 'cinephile-v71';
 // /vendor/hls.min.js is deliberately NOT precached: ~400 KB that no browse/
 // search/home page needs — player.js lazy-loads it on the watch page, and that
 // fetch is cached here at runtime (static assets are cache-first).
-const SHELL = ['/', '/css/style.css?v=25', '/js/api.js?v=29', '/js/render.js?v=31', '/js/router.js?v=57', '/fonts/outfit-latin.woff2', '/manifest.webmanifest', '/icons/icon.svg'];
+const SHELL = ['/', '/css/style.css?v=29', '/js/api.js?v=31', '/js/render.js?v=34', '/js/router.js?v=61', '/fonts/outfit-latin.woff2', '/manifest.webmanifest', '/icons/icon.svg'];
 // /js/player.js and /js/torrent.js are intentionally NOT precached: they are
 // only needed on detail/watch pages, so they are cached at runtime on first
 // visit there (static assets below are cache-first).
@@ -23,7 +23,7 @@ const SHELL = ['/', '/css/style.css?v=25', '/js/api.js?v=29', '/js/render.js?v=3
 // everything the app fetches from our own API — network only.
 // (anime/* and collection/* are API data too — cache-first here would serve
 // expired stream tokens / stale catalog rows forever.)
-const NETWORK_ONLY = /^\/(?:play|downloads?|sources|servers|subtitles|dubs|search|info|sign|recent|trending|movies|tv|genre|top-imdb|anime|collection|health|movie\/embed|tv\/embed)(?:\/|\?|$)/;
+const NETWORK_ONLY = /^\/(?:play|downloads?|sources|servers|subtitles|dubs|search|info|sign|recent|trending|movies|tv|genre|top-imdb|anime|collection|health|picks|presence|movie\/embed|tv\/embed)(?:\/|\?|$)/;
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

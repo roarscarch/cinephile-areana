@@ -40,24 +40,38 @@ function hexToBytes(hex) {
 function bytesToHex(bytes) {
   return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
-async function importSignKey(env) {
+// Per-isolate memoization: importKey ran on every HLS segment (~1000s/movie).
+const _ENCODER = new TextEncoder();
+let _signKeyMemo = { secret: null, promise: null };
+let _verifyKeyMemo = { secret: null, promise: null };
+function importSignKey(env) {
   if (!env || !env.PLAY_SIGNING_KEY) return null;
-  try {
-    return await crypto.subtle.importKey(
-      'raw',
-      new TextEncoder().encode(env.PLAY_SIGNING_KEY),
-      { name: 'HMAC', hash: 'SHA-256' },
-      false,
-      ['sign']
-    );
-  } catch {
-    return null;
+  if (_signKeyMemo.secret !== env.PLAY_SIGNING_KEY) {
+    _signKeyMemo = {
+      secret: env.PLAY_SIGNING_KEY,
+      promise: crypto.subtle
+        .importKey('raw', _ENCODER.encode(env.PLAY_SIGNING_KEY), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+        .catch(() => null),
+    };
   }
+  return _signKeyMemo.promise;
+}
+function importVerifyKey(env) {
+  if (!env || !env.PLAY_SIGNING_KEY) return null;
+  if (_verifyKeyMemo.secret !== env.PLAY_SIGNING_KEY) {
+    _verifyKeyMemo = {
+      secret: env.PLAY_SIGNING_KEY,
+      promise: crypto.subtle
+        .importKey('raw', _ENCODER.encode(env.PLAY_SIGNING_KEY), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify'])
+        .catch(() => null),
+    };
+  }
+  return _verifyKeyMemo.promise;
 }
 async function signTarget(key, target, referer, origin, exp) {
   if (!key || !exp) return '';
   const msg = `${target}\n${referer || ''}\n${origin || ''}\n${exp}`;
-  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(msg));
+  const sig = await crypto.subtle.sign('HMAC', key, _ENCODER.encode(msg));
   return bytesToHex(new Uint8Array(sig));
 }
 async function sigStatus(env, target, referer, origin, exp, sig) {
@@ -67,16 +81,11 @@ async function sigStatus(env, target, referer, origin, exp, sig) {
   if (!/^\d+$/.test(exp) || Number(exp) < now - SIG_SKEW_S) return 'expired';
   const msg = `${target}\n${referer || ''}\n${origin || ''}\n${exp}`;
   try {
-    const key = await crypto.subtle.importKey(
-      'raw',
-      new TextEncoder().encode(env.PLAY_SIGNING_KEY),
-      { name: 'HMAC', hash: 'SHA-256' },
-      false,
-      ['verify']
-    );
+    const key = await importVerifyKey(env);
+    if (!key) return 'bad-sig';
     const sigBytes = hexToBytes(sig);
     if (!sigBytes || sigBytes.length !== 32) return 'bad-sig';
-    const ok = await crypto.subtle.verify('HMAC', key, sigBytes, new TextEncoder().encode(msg));
+    const ok = await crypto.subtle.verify('HMAC', key, sigBytes, _ENCODER.encode(msg));
     return ok ? 'ok' : 'bad-sig';
   } catch {
     return 'bad-sig';

@@ -106,7 +106,7 @@ async function cachedJson(request, ctx, ttlS, fn, extraHeaders = {}) {
   const headers = {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
-    'Cache-Control': `public, max-age=300, s-maxage=${ttlS}`,
+    'Cache-Control': `public, max-age=300, s-maxage=${ttlS}, stale-while-revalidate=86400`,
     ...extraHeaders,
   };
   const res = new Response(JSON.stringify(data), { headers });
@@ -115,6 +115,54 @@ async function cachedJson(request, ctx, ttlS, fn, extraHeaders = {}) {
   } catch {}
   return res;
 }
+
+
+// ---- Community Picks + Live Presence (Cloudflare D1, env.ANALYTICS_DB) ----
+// Zero-login viewer recommendations + anonymous tab presence. Tables are
+// auto-created on first request (per-isolate memoized promise). Without the
+// D1 binding both features degrade gracefully: picks=[] / online=0.
+const PICK_MOODS = ['Hidden Gem', 'Mind-Bending', 'Late Night', 'Masterpiece', 'Tearjerker', 'Pure Adrenaline'];
+let _d1Ready = null;
+async function ensureD1(env) {
+  const db = env && env.ANALYTICS_DB;
+  if (!db) return null;
+  if (!_d1Ready) {
+    _d1Ready = Promise.all([
+      db.prepare(`CREATE TABLE IF NOT EXISTS community_picks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        media_id TEXT NOT NULL UNIQUE,
+        title TEXT NOT NULL,
+        image TEXT,
+        release_year TEXT,
+        rating REAL DEFAULT 0,
+        note TEXT NOT NULL,
+        mood TEXT DEFAULT 'Hidden Gem',
+        author TEXT DEFAULT 'Anonymous',
+        votes INTEGER DEFAULT 1,
+        created_at INTEGER NOT NULL
+      )`).run(),
+      db.prepare(`CREATE TABLE IF NOT EXISTS live_presence (
+        sid TEXT PRIMARY KEY,
+        seen_at INTEGER NOT NULL
+      )`).run(),
+    ]).then(() => db).catch(() => { _d1Ready = null; return null; });
+  }
+  return _d1Ready;
+}
+function clientIp(request) {
+  return request.headers.get('CF-Connecting-IP') || (request.headers.get('X-Forwarded-For') || '').split(',')[0].trim() || 'unknown';
+}
+// Best-effort per-isolate rate cap (Pages edge absorbs sustained abuse).
+const _rateBuckets = new Map();
+function rateOk(key, max, windowMs) {
+  const now = Date.now();
+  let b = _rateBuckets.get(key);
+  if (!b || b.reset < now) { b = { count: 0, reset: now + windowMs }; _rateBuckets.set(key, b); }
+  b.count++;
+  if (_rateBuckets.size > 5000) for (const [k, v] of _rateBuckets) if (v.reset < now) _rateBuckets.delete(k);
+  return b.count <= max;
+}
+const clip = (v, n) => String(v == null ? '' : v).trim().slice(0, n);
 
 export async function onRequest({ request, env, params, next, waitUntil }) {
   const ctx = { waitUntil };
@@ -127,10 +175,80 @@ export async function onRequest({ request, env, params, next, waitUntil }) {
       status: 204,
       headers: {
         'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET, OPTIONS',
+        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type',
         'Access-Control-Max-Age': '86400',
       },
     });
+  }
+
+  // ---- POST routes: community picks + presence (D1) ----
+  if (request.method === 'POST') {
+    try {
+      const ip = clientIp(request);
+      if (a === 'picks' && seg.length === 1) {
+        const db = await ensureD1(env);
+        if (!db) return err('Picks unavailable', 503);
+        if (!rateOk(`pick:${ip}`, 10, 60 * 60 * 1000)) return err('Slow down — too many picks', 429);
+        let body = {};
+        try { body = await request.json(); } catch { return err('Invalid JSON body', 400); }
+        const mediaId = clip(body.mediaId, 40);
+        if (!/^(movie|tv)\/\d+$/.test(mediaId)) return err('Invalid mediaId', 400);
+        const title = clip(body.title, 140);
+        if (!title) return err('Title is required', 400);
+        const image = clip(body.image, 300);
+        if (image && !/^https:\/\/image\.tmdb\.org\//.test(image)) return err('Invalid poster URL', 400);
+        const note = clip(body.note, 400);
+        if (note.length < 4 || note.length > 160) return err('Note must be 4–160 characters', 400);
+        const mood = PICK_MOODS.includes(body.mood) ? body.mood : 'Hidden Gem';
+        const author = clip(body.author, 24) || 'Anonymous';
+        const rating = Math.min(10, Math.max(0, Number(body.rating) || 0));
+        const releaseYear = clip(body.releaseYear ?? body.release_year, 10);
+        const now = Date.now();
+        await db.prepare(
+          `INSERT INTO community_picks (media_id, title, image, release_year, rating, note, mood, author, votes, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+           ON CONFLICT(media_id) DO UPDATE SET
+             title = excluded.title, image = excluded.image, release_year = excluded.release_year,
+             rating = excluded.rating, note = excluded.note, mood = excluded.mood, author = excluded.author,
+             votes = votes + 1`
+        ).bind(mediaId, title, image || null, releaseYear || null, rating, note, mood, author, now).run();
+        const row = await db.prepare('SELECT * FROM community_picks WHERE media_id = ?').bind(mediaId).first();
+        return json({ pick: row }, { status: 201 });
+      }
+      if (a === 'picks' && seg.length === 3 && c === 'vote') {
+        const db = await ensureD1(env);
+        if (!db) return err('Picks unavailable', 503);
+        if (!/^\d+$/.test(b)) return err('Invalid pick id', 400);
+        if (!rateOk(`vote:${ip}`, 60, 60 * 60 * 1000)) return err('Slow down', 429);
+        const res = await db.prepare('UPDATE community_picks SET votes = votes + 1 WHERE id = ?').bind(Number(b)).run();
+        if (!res.meta || !res.meta.changes) return err('Pick not found', 404);
+        const row = await db.prepare('SELECT id, votes FROM community_picks WHERE id = ?').bind(Number(b)).first();
+        return json({ id: Number(b), votes: row ? row.votes : null });
+      }
+      if (a === 'presence' && seg.length === 1) {
+        const db = await ensureD1(env);
+        if (!db) return json({ online: 0 });
+        let body = {};
+        try { body = await request.json(); } catch {}
+        const sid = clip(body.sid, 64);
+        const now = Date.now();
+        if (sid && /^[\w-]+$/.test(sid)) {
+          await db.prepare(
+            'INSERT INTO live_presence (sid, seen_at) VALUES (?, ?) ON CONFLICT(sid) DO UPDATE SET seen_at = excluded.seen_at'
+          ).bind(sid, now).run();
+        }
+        // Probabilistic prune of dead tabs (rows idle > 10 min).
+        if (Math.random() < 0.05 && typeof waitUntil === 'function') {
+          try { waitUntil(db.prepare('DELETE FROM live_presence WHERE seen_at < ?').bind(now - 10 * 60 * 1000).run()); } catch {}
+        }
+        const row = await db.prepare('SELECT COUNT(*) AS n FROM live_presence WHERE seen_at > ?').bind(now - 3 * 60 * 1000).first();
+        return json({ online: row ? Number(row.n) || 0 : 0 }, { cache: 'no-store' });
+      }
+      return err('Method not allowed', 405);
+    } catch (e) {
+      return err(e.message || 'Something broke!', 500);
+    }
   }
   if (request.method !== 'GET') return err('Method not allowed', 405);
 
@@ -227,6 +345,28 @@ export async function onRequest({ request, env, params, next, waitUntil }) {
       }
       const base = (env.DOWNLOAD_FALLBACK || DOWNLOAD_FALLBACK_DEFAULT).replace(/\/$/, '');
       return Response.redirect(`${base}${url.pathname}${url.search}`, 302);
+    }
+
+    // ---- community picks (top by votes, edge-cached 30s) ----
+    if (a === 'picks' && seg.length === 1) {
+      const db = await ensureD1(env);
+      if (!db) return json({ picks: [] });
+      return cachedJson(request, ctx, 30, async () => {
+        const { results } = await db.prepare(
+          'SELECT * FROM community_picks ORDER BY votes DESC, created_at DESC LIMIT 18'
+        ).all();
+        return { picks: results || [] };
+      });
+    }
+    if (a === 'presence' && seg.length === 1) {
+      const db = await ensureD1(env);
+      if (!db) return json({ online: 0 }, { cache: 'no-store' });
+      const now = Date.now();
+      if (Math.random() < 0.05) {
+        try { ctx.waitUntil(db.prepare('DELETE FROM live_presence WHERE seen_at < ?').bind(now - 10 * 60 * 1000).run()); } catch {}
+      }
+      const row = await db.prepare('SELECT COUNT(*) AS n FROM live_presence WHERE seen_at > ?').bind(now - 3 * 60 * 1000).first();
+      return json({ online: row ? Number(row.n) || 0 : 0 }, { cache: 'no-store' });
     }
 
     // ---- search ----

@@ -42,6 +42,7 @@
     wideCard,
     bentoContent,
     spotlightHero,
+    pickCard,
   } = Render;
 
   // ---------------- helpers ----------------
@@ -440,6 +441,9 @@
 
   // (bindRowArrows is a no-op above — delegated listener handles arrows.)
   view.addEventListener('click', (e) => {
+    const voteBtn = e.target.closest('.pick-vote');
+    if (voteBtn) { e.stopPropagation(); votePick(voteBtn); return; }
+    if (e.target.closest('#pickAddBtn')) { openRecommend(null); return; }
     const arrow = e.target.closest('.row-arrow');
     if (arrow) {
       const row = arrow.closest('.row-wrap')?.querySelector('.row');
@@ -490,6 +494,7 @@
       return {
         title: it.title || '',
         image: String(it.cover || it.image || '').replace('/w500/', '/w1280/'),
+        poster: String(it.image || it.cover || ''),
         description: it.description || it.subtitle || 'Now streaming on Cinephiles Areana.',
         rating: it.rating || 0,
         year: it.releaseDate || it.year || '',
@@ -504,9 +509,9 @@
     return list
       .map((it, i) => {
         const thumb = String(it.image || '').replace('/w1280/', '/w342/').replace('/w500/', '/w342/');
-        return `<button class="spot-thumb${i === 0 ? ' active' : ''}" data-spot-idx="${i}" type="button" aria-label="Show ${escapeHtml(it.title)}">
-          ${thumb ? `<img src="${escapeHtml(thumb)}" alt="" loading="lazy" decoding="async" />` : ''}
-          <span class="spot-progress"><i></i></span>
+        return `<button class="spot-thumb reel-slot${i === 0 ? ' active' : ''}" data-spot-idx="${i}" type="button" aria-label="Show ${escapeHtml(it.title)}">
+          <span class="reel-num mono">${String(i + 1).padStart(2, '0')}</span>
+          ${thumb ? `<img src="${escapeHtml(thumb)}" alt="" loading="lazy" decoding="async" />` : '<span class="reel-empty"></span>'}
         </button>`;
       })
       .join('');
@@ -532,6 +537,19 @@
     const infoBtn = hero.querySelector('#spotInfo');
     if (infoBtn) infoBtn.setAttribute('href', item.href || '/');
     hero.querySelectorAll('.spot-thumb').forEach((dot, n) => dot.classList.toggle('active', n === i));
+    const poster = hero.querySelector('#spotPoster');
+    if (poster) {
+      const src = item.poster || String(item.image || '').replace('/w1280/', '/w500/');
+      if (src) { poster.src = src; poster.style.visibility = ''; }
+    }
+    const reel = hero.querySelector('#spotReel');
+    if (reel) reel.textContent = `REEL ${String(i + 1).padStart(2, '0')} / ${String(state.items.length).padStart(2, '0')}`;
+    // Pre-decode the NEXT reel's poster so 01-05 clicks paint instantly.
+    const next = state.items[(i + 1) % state.items.length];
+    if (next) {
+      const nsrc = next.poster || String(next.image || '').replace('/w1280/', '/w500/');
+      if (nsrc) { const im = new Image(); im.src = nsrc; if (im.decode) im.decode().catch(() => {}); }
+    }
   }
 
   function startSpotlightTimer() {
@@ -576,6 +594,42 @@
   let searchTimer = null;
   let searchAbort = null;
 
+  // 60s memo (max 40): repeated/backspaced queries render in 0ms. The
+  // render path is shared with the network path, so click/hover prefetch
+  // listeners stay bound on memoized results too.
+  const searchMemo = new Map(); // query -> { exp, items }
+  function renderSearchResults(query, items) {
+    if (!items.length) {
+      searchDropdown.innerHTML = '<div class="sd-empty">No results for "' + escapeHtml(query) + '"</div>';
+      return;
+    }
+    searchDropdown.innerHTML = items
+      .map((media) => {
+        const [type, id] = media.id.split('/');
+        return `
+          <div class="sd-item" data-href="/${type}/${id}">
+            ${media.image ? `<img class="sd-poster" src="${media.image}" alt="" loading="lazy"/>` : `<div class="sd-poster"></div>`}
+            <div class="sd-info">
+              <div class="sd-title">${escapeHtml(media.title)}</div>
+              <div class="sd-meta">${media.releaseDate ? media.releaseDate + ' \u00b7 ' : ''}${TYPE_LABEL[type]}</div>
+            </div>
+            <span class="sd-type ${type}">${TYPE_LABEL[type]}</span>
+          </div>`;
+      })
+      .join('') +
+      `<div class="sd-item" data-href="/search?q=${encodeURIComponent(query)}">
+          <div class="sd-info"><div class="sd-title" style="color:var(--text)">See all results for \u201c${escapeHtml(query)}\u201d</div></div>
+        </div>`;
+    searchDropdown.querySelectorAll('.sd-item').forEach((cardEl) => {
+      cardEl.addEventListener('click', () => {
+        navigate(cardEl.dataset.href);
+        closeSearch();
+      });
+      cardEl.addEventListener('mouseenter', () => prefetchMedia(cardEl.dataset.href), { passive: true, once: true });
+      cardEl.addEventListener('touchstart', () => prefetchMedia(cardEl.dataset.href), { passive: true, once: true });
+    });
+  }
+
   async function runSearch(query) {
     clearTimeout(searchTimer);
     searchAbort?.abort();
@@ -583,45 +637,23 @@
       searchDropdown.classList.remove('open');
       return;
     }
+    const memoHit = searchMemo.get(query);
+    if (memoHit && memoHit.exp > Date.now()) {
+      searchDropdown.classList.add('open');
+      renderSearchResults(query, memoHit.items);
+      return;
+    }
     searchTimer = setTimeout(async () => {
       searchDropdown.classList.add('open');
-      searchDropdown.innerHTML = '<div class="sd-loading">Searching…</div>';
+      searchDropdown.innerHTML = '<div class="sd-loading">Searching\u2026</div>';
       const aborter = (searchAbort = new AbortController());
       try {
         const data = await API.get(`/search?query=${encodeURIComponent(query)}`, { signal: aborter.signal });
         if (aborter.signal.aborted) return;
         const items = (data.results || []).slice(0, 6);
-        if (!items.length) {
-          searchDropdown.innerHTML = '<div class="sd-empty">No results for "' + escapeHtml(query) + '"</div>';
-          return;
-        }
-        searchDropdown.innerHTML = items
-          .map((media) => {
-            const [type, id] = media.id.split('/');
-            return `
-              <div class="sd-item" data-href="/${type}/${id}">
-                ${media.image ? `<img class="sd-poster" src="${media.image}" alt="" loading="lazy"/>` : `<div class="sd-poster"></div>`}
-                <div class="sd-info">
-                  <div class="sd-title">${escapeHtml(media.title)}</div>
-                  <div class="sd-meta">${media.releaseDate ? media.releaseDate + ' · ' : ''}${TYPE_LABEL[type]}</div>
-                </div>
-                <span class="sd-type ${type}">${TYPE_LABEL[type]}</span>
-              </div>`;
-          })
-          .join('') +
-          `<div class="sd-item" data-href="/search?q=${encodeURIComponent(query)}">
-              <div class="sd-info"><div class="sd-title" style="color:var(--accent)">See all results for “${escapeHtml(query)}”</div></div>
-            </div>`;
-        searchDropdown.querySelectorAll('.sd-item').forEach((cardEl) => {
-          cardEl.addEventListener('click', () => {
-            navigate(cardEl.dataset.href);
-            closeSearch();
-          });
-          // hovering a suggestion warms its detail page — the tap then opens
-          // instantly (same promise, no extra request)
-          cardEl.addEventListener('mouseenter', () => prefetchMedia(cardEl.dataset.href), { passive: true, once: true });
-          cardEl.addEventListener('touchstart', () => prefetchMedia(cardEl.dataset.href), { passive: true, once: true });
-        });
+        searchMemo.set(query, { exp: Date.now() + 60 * 1000, items });
+        if (searchMemo.size > 40) searchMemo.delete(searchMemo.keys().next().value);
+        renderSearchResults(query, items);
       } catch (error) {
         if (!aborter.signal.aborted) searchDropdown.classList.remove('open');
       }
@@ -722,6 +754,171 @@
     if (!e.target.closest('.nav-links') && !e.target.closest('#menuToggle')) closeMenu();
   });
 
+
+  // ---------------- community picks (D1) ----------------
+  const PICK_VOTES_KEY = 'cinephile-pick-votes';
+  function votedPicks() {
+    try { const v = JSON.parse(localStorage.getItem(PICK_VOTES_KEY) || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; }
+  }
+  function markVoted(id) {
+    try { localStorage.setItem(PICK_VOTES_KEY, JSON.stringify([...new Set([...votedPicks(), String(id)])])); } catch (e) {}
+  }
+  async function fillPicksRow() {
+    const row = view.querySelector('#picksRow');
+    const section = view.querySelector('#picksSection');
+    if (!row || !section) return;
+    try {
+      const data = await API.picks();
+      if (!view.contains(row)) return;
+      const picks = (data && data.picks) || [];
+      if (!picks.length) {
+        row.innerHTML = '<p class="picks-empty mono">No picks yet — be the first name in the ledger.</p>';
+        return;
+      }
+      row.innerHTML = picks.map((pk) => pickCard(pk)).join('');
+      const voted = new Set(votedPicks());
+      row.querySelectorAll('.pick-vote').forEach((btn) => {
+        if (voted.has(String(btn.dataset.pickId))) btn.classList.add('voted');
+      });
+    } catch (e) {
+      section.hidden = true; // D1 picks live on the Pages backend; hide cleanly elsewhere
+    }
+  }
+  async function votePick(btn) {
+    const id = btn.dataset.pickId;
+    if (!id || btn.classList.contains('voted') || btn.disabled) return;
+    btn.disabled = true;
+    try {
+      const res = await API.votePick(id);
+      markVoted(id);
+      btn.classList.add('voted');
+      const span = btn.querySelector('.pick-votes');
+      if (span && res && typeof res.votes === 'number') span.textContent = res.votes;
+      else if (span) span.textContent = String(Number(span.textContent || 0) + 1);
+    } catch (e) {
+      btn.disabled = false;
+      toastMsg('Could not register your vote — try again.');
+    }
+  }
+  const PICK_MOODS = ['Hidden Gem', 'Mind-Bending', 'Late Night', 'Masterpiece', 'Tearjerker', 'Pure Adrenaline'];
+  function openRecommend(prefill) {
+    let selected = prefill || null;
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay pick-overlay';
+    overlay.innerHTML = `
+      <div class="modal-box pick-modal" role="dialog" aria-label="Recommend a film">
+        <button class="modal-close" type="button" aria-label="Close">\u2715</button>
+        <span class="sec-kicker mono">Viewer Recommendations</span>
+        <h3 class="serif pick-modal-title">Recommend a Film</h3>
+        ${selected ? '' : '<label class="pick-label mono">Find a title</label><input id="pickSearch" class="pick-input" type="text" placeholder="Search movies &amp; shows\u2026" autocomplete="off" /><div id="pickResults" class="pick-results"></div>'}
+        <div id="pickSelected" class="pick-selected">${selected ? `<span class="mono">${escapeHtml(selected.title)}</span>` : '<span class="mono pick-hint">No title selected yet</span>'}</div>
+        <label class="pick-label mono" for="pickNote">Your note <span id="pickCount">0/160</span></label>
+        <textarea id="pickNote" class="pick-input pick-note-input" rows="3" maxlength="160" placeholder="Why should the projection room screen this? (4\u2013160 characters)"></textarea>
+        <div class="pick-row2">
+          <label class="pick-field"><span class="pick-label mono">Mood</span>
+            <select id="pickMood" class="pick-input">${PICK_MOODS.map((m) => `<option>${m}</option>`).join('')}</select></label>
+          <label class="pick-field"><span class="pick-label mono">Your name</span>
+            <input id="pickAuthor" class="pick-input" type="text" maxlength="24" placeholder="Anonymous" /></label>
+        </div>
+        <p class="pick-error mono" id="pickError" hidden></p>
+        <button type="button" class="btn btn-primary pick-submit" id="pickSubmit">Add to the Ledger</button>
+      </div>`;
+    document.body.appendChild(overlay);
+    const close = () => { document.removeEventListener('keydown', onKey); overlay.remove(); };
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    document.addEventListener('keydown', onKey);
+    overlay.addEventListener('click', (e) => { if (e.target === overlay || e.target.closest('.modal-close')) close(); });
+    const searchInput = overlay.querySelector('#pickSearch');
+    const resultsEl = overlay.querySelector('#pickResults');
+    const selectedEl = overlay.querySelector('#pickSelected');
+    const noteEl = overlay.querySelector('#pickNote');
+    const countEl = overlay.querySelector('#pickCount');
+    const errorEl = overlay.querySelector('#pickError');
+    const paintSelected = () => {
+      selectedEl.innerHTML = selected ? `<span class="mono">${escapeHtml(selected.title)}</span>` : '<span class="mono pick-hint">No title selected yet</span>';
+    };
+    if (searchInput) {
+      let timer = null;
+      searchInput.addEventListener('input', () => {
+        clearTimeout(timer);
+        const q = searchInput.value.trim();
+        if (!q) { resultsEl.innerHTML = ''; return; }
+        timer = setTimeout(async () => {
+          try {
+            const data = await API.search(q, 1);
+            const items = (data.results || []).slice(0, 6);
+            resultsEl.innerHTML = items.length
+              ? items.map((it) => `<button type="button" class="pick-result" data-id="${escapeHtml(it.id)}">${it.image ? `<img src="${escapeHtml(it.image)}" alt="" loading="lazy" />` : ''}<span>${escapeHtml(it.title)} <span class="mono">${escapeHtml(String(it.releaseDate || '').slice(0, 4))}</span></span></button>`).join('')
+              : '<p class="mono pick-hint">No matches</p>';
+            resultsEl.querySelectorAll('.pick-result').forEach((btn) => {
+              btn.addEventListener('click', () => {
+                const it = items.find((x) => x.id === btn.dataset.id);
+                if (!it) return;
+                selected = { mediaId: it.id, title: it.title, image: it.image, releaseYear: String(it.releaseDate || '').slice(0, 4), rating: it.rating || 0 };
+                paintSelected();
+                resultsEl.innerHTML = '';
+                searchInput.value = it.title;
+              });
+            });
+          } catch (e) { resultsEl.innerHTML = '<p class="mono pick-hint">Search unavailable</p>'; }
+        }, 180);
+      });
+      searchInput.focus();
+    }
+    noteEl.addEventListener('input', () => { countEl.textContent = `${noteEl.value.length}/160`; });
+    overlay.querySelector('#pickSubmit').addEventListener('click', async () => {
+      const note = noteEl.value.trim();
+      errorEl.hidden = true;
+      if (!selected) { errorEl.textContent = 'Pick a title first.'; errorEl.hidden = false; return; }
+      if (note.length < 4 || note.length > 160) { errorEl.textContent = 'Your note needs 4\u2013160 characters.'; errorEl.hidden = false; return; }
+      const btn = overlay.querySelector('#pickSubmit');
+      btn.disabled = true; btn.textContent = 'Adding\u2026';
+      try {
+        await API.createPick({
+          mediaId: selected.mediaId, title: selected.title, image: selected.image || '',
+          releaseYear: selected.releaseYear || '', rating: selected.rating || 0,
+          note, mood: overlay.querySelector('#pickMood').value,
+          author: overlay.querySelector('#pickAuthor').value.trim().slice(0, 24) || 'Anonymous',
+        });
+        close();
+        toastMsg('Added to Community Picks.');
+        fillPicksRow();
+      } catch (e) {
+        btn.disabled = false; btn.textContent = 'Add to the Ledger';
+        errorEl.textContent = e.message || 'Could not save your pick.';
+        errorEl.hidden = false;
+      }
+    });
+  }
+
+  // ---------------- live presence (D1) ----------------
+  function startPresence() {
+    const badge = document.getElementById('liveBadge');
+    if (!badge || !API.heartbeat) return;
+    let sid = '';
+    try {
+      sid = sessionStorage.getItem('cinephile-sid') || '';
+      if (!sid) {
+        sid = 't' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+        sessionStorage.setItem('cinephile-sid', sid);
+      }
+    } catch (e) { sid = 't' + Math.random().toString(36).slice(2, 10); }
+    let timer = null;
+    const beat = async () => {
+      if (document.hidden) return; // zero background-tab requests
+      try {
+        const data = await API.heartbeat(sid);
+        const n = data && typeof data.online === 'number' ? data.online : 0;
+        if (n > 0) { badge.textContent = `\u25cf ${n} online`; badge.hidden = false; }
+        else badge.hidden = true;
+      } catch (e) { badge.hidden = true; }
+    };
+    beat();
+    timer = setInterval(beat, 90 * 1000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) beat(); });
+    window.addEventListener('pagehide', () => clearInterval(timer), { once: true });
+  }
+
   // ---------------- views ----------------
   const views = {};
 
@@ -818,6 +1015,7 @@
         .catch(() => {});
     };
     hydrateAnimeHomeRow();
+    fillPicksRow();
 
     if (ssr) {
       // Trending rows are already painted server-side — wire them up with zero
@@ -1474,7 +1672,8 @@
     // Play is clicked the server's short-TTL caches usually hold the resolved
     // stream (+ subtitle tracks), so playback attaches near-instantly. Both
     // calls are deduped/bounded server-side; failures are irrelevant here.
-    API.sources(mediaId).catch(() => {});
+    if (API.warmSources) API.warmSources(mediaId, '1-1').catch(() => {});
+    else API.sources(mediaId).catch(() => {});
     API.subtitles(mediaId).catch(() => {});
     loadPlayer().catch(() => {}); // warm the watch bundle in the background
 
@@ -1519,6 +1718,7 @@
               ${info.trailer ? `<button class="btn" id="trailerBtn" title="Watch trailer">Trailer</button>` : ''}
               <button class="btn" id="wlBtn" title="Save to My List">+ My List</button>
               <button class="btn" id="shareBtn" title="Copy a shareable link with preview">Share</button>
+              <button class="btn" id="recBtn" title="Recommend this title to the community">★ Recommend</button>
             </div>
           </div>
         </div>
@@ -1551,6 +1751,18 @@
         navigate(ep ? `/watch/tv/${id}/${ep.id}` : `/watch/tv/${id}/1-1`);
       }
     });
+
+    // Hovering/focusing Watch pre-loads hls.js so the click starts in 0ms.
+    const warmHls = () => { loadHls().catch(() => {}); };
+    playBtn.addEventListener('mouseenter', warmHls, { passive: true });
+    playBtn.addEventListener('focus', warmHls);
+    // TV: warm the actual first episode (player auto-path reuses it in 0ms).
+    if (type === 'tv' && episodes[0] && API.warmSources) API.warmSources(mediaId, episodes[0].id).catch(() => {});
+    const recBtn = view.querySelector('#recBtn');
+    if (recBtn) recBtn.addEventListener('click', () => openRecommend({
+      mediaId, title: info.title, image: info.image || '',
+      releaseYear: String(info.releaseDate || '').slice(0, 4), rating: info.rating || 0,
+    }));
 
     // trailer modal (YouTube-nocookie embed, nothing autoplays until opened)
     const trailerBtn = view.querySelector('#trailerBtn');
@@ -2404,6 +2616,7 @@
     views.home();
   }
 
+  startPresence();
   window.addEventListener('popstate', route);
   // Legacy hash deep link on first load: rewrite to a path (no history entry).
   stripLegacyHash();

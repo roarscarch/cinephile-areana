@@ -110,12 +110,12 @@ const PEACHIFY_REFERER = 'https://peachify.top/';
 const STREAM_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
 
-const PROBE_TIMEOUT_MS = 15000;
-const PROBE_STREAM_TIMEOUT_MS = 8000;
-const SEGMENT_CHECK_TIMEOUT_MS = 6000;
-const STREAM_OK_TTL_MS = 60_000;
-const DEAD_TTL_MS = 30_000;
-const FAMILY_TTL_MS = 60_000;
+const PROBE_TIMEOUT_MS = 8000;
+const PROBE_STREAM_TIMEOUT_MS = 5000;
+const SEGMENT_CHECK_TIMEOUT_MS = 4000;
+const STREAM_OK_TTL_MS = 5 * 60_000;
+const DEAD_TTL_MS = 3 * 60_000;
+const FAMILY_TTL_MS = 2 * 60_000;
 
 // ---- per-isolate caches (same role as the Node Maps) ----
 const providerCache = new Map();
@@ -172,6 +172,21 @@ export function hexToBytes(hex) {
   return out;
 }
 
+// Per-isolate memoization: signPlayUrl runs per HLS segment (~1000s/movie);
+// importing the HMAC key + allocating a TextEncoder on every call was pure
+// overhead. Keyed by the secret value so a rotated key re-imports once.
+const _ENCODER = new TextEncoder();
+let _signKeyMemo = { secret: null, promise: null };
+function importSignKey(secret) {
+  if (_signKeyMemo.secret !== secret) {
+    _signKeyMemo = {
+      secret,
+      promise: crypto.subtle.importKey('raw', _ENCODER.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']),
+    };
+  }
+  return _signKeyMemo.promise;
+}
+
 // Server-issued proxy URL, same contract as Node signPlayUrl (HMAC-SHA256
 // over url\nref\norigin\nexp). Null when key unset (unsigned fallback).
 export async function signPlayUrl(env, { url, referer, origin }) {
@@ -182,8 +197,8 @@ export async function signPlayUrl(env, { url, referer, origin }) {
   const org = origin || '';
   const exp = Math.floor(Date.now() / 1000) + PLAY_SIG_TTL_S;
   const msg = `${url}\n${ref}\n${org}\n${exp}`;
-  const ck = await crypto.subtle.importKey('raw', new TextEncoder().encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const sig = hexEncode(new Uint8Array(await crypto.subtle.sign('HMAC', ck, new TextEncoder().encode(msg))));
+  const ck = await importSignKey(key);
+  const sig = hexEncode(new Uint8Array(await crypto.subtle.sign('HMAC', ck, _ENCODER.encode(msg))));
   const params = new URLSearchParams({ ref });
   if (org) params.set('origin', org);
   params.set('url', url);

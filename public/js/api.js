@@ -200,16 +200,81 @@ const API = (() => {
     return request;
   }
 
+  // ---- 0ms Play start: source warm cache ----------------------------------
+  // views.detail warms the auto-race /sources call while the user reads the
+  // synopsis; pressing Watch (player.js auto path: no server, no skip list)
+  // reuses that exact in-flight/resolved promise in 0ms. Manual server picks
+  // and skip-list failovers ALWAYS bypass it, and failed/empty responses
+  // self-evict so a dead warm can never poison a real play.
+  const WARM_TTL_MS = 90 * 1000;
+  const sourceWarm = new Map(); // `${mediaId}|${episodeId}` -> { exp, promise }
+  function sourcesPath(mediaId, episodeId, server, skip) {
+    const params = new URLSearchParams({ mediaId });
+    if (server) params.set('server', server);
+    if (skip && skip.length) params.set('skip', skip.join(','));
+    return `/sources/${episodeId}?${params}`;
+  }
+  function warmSources(mediaId, episodeId = '1-1') {
+    const key = `${mediaId}|${episodeId}`;
+    const hit = sourceWarm.get(key);
+    if (hit && hit.exp > Date.now()) return hit.promise;
+    const promise = get(sourcesPath(mediaId, episodeId, null, []))
+      .then((data) => {
+        if (!data || !Array.isArray(data.sources) || !data.sources.length) sourceWarm.delete(key);
+        return data;
+      })
+      .catch((e) => { sourceWarm.delete(key); throw e; });
+    promise.catch(() => {});
+    sourceWarm.set(key, { exp: Date.now() + WARM_TTL_MS, promise });
+    if (sourceWarm.size > 12) sourceWarm.delete(sourceWarm.keys().next().value);
+    return promise;
+  }
+
+  // POST helper for the D1-backed community routes (picks/presence). Tries
+  // the same pinned base order as GETs; on the Pages deployment this is
+  // same-origin D1. Returns parsed JSON, throws on HTTP errors.
+  async function post(path, body) {
+    let lastError = null;
+    for (const base of bases()) {
+      let response;
+      try {
+        response = await fetch(base + path, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body || {}),
+          credentials: 'omit',
+        });
+      } catch (e) { lastError = e; continue; }
+      let parsed = null;
+      try { parsed = await response.json(); } catch {}
+      if (response.ok) { pin(base); return parsed; }
+      lastError = new Error((parsed && parsed.error) || `HTTP ${response.status}`);
+      if (response.status !== 429 && response.status < 500) break; // 4xx fails everywhere
+    }
+    throw lastError || new Error('Request failed');
+  }
+
   return {
     get,
+    post,
+    warmSources,
     search: (query, page = 1) => get(`/search?query=${encodeURIComponent(query)}&page=${page}`),
     info: (mediaId) => get(`/info/${mediaId}`),
     sources: (mediaId, episodeId = '1-1', server = null, skip = []) => {
-      const params = new URLSearchParams({ mediaId });
-      if (server) params.set('server', server);
-      if (skip && skip.length) params.set('skip', skip.join(','));
-      return get(`/sources/${episodeId}?${params}`);
+      // Auto-race path only: reuse a detail-page warm if one is live.
+      if (!server && !(skip && skip.length)) {
+        const hit = sourceWarm.get(`${mediaId}|${episodeId}`);
+        if (hit && hit.exp > Date.now()) return hit.promise;
+      }
+      return get(sourcesPath(mediaId, episodeId, server, skip));
     },
+    // Community Picks (D1): top viewer recommendations + create/upvote.
+    picks: () => get('/picks'),
+    createPick: (pick) => post('/picks', pick),
+    votePick: (id) => post(`/picks/${encodeURIComponent(id)}/vote`, {}),
+    // Live presence (D1): anonymous per-tab heartbeat + online count.
+    presence: () => get('/presence'),
+    heartbeat: (sid) => post('/presence', { sid }),
     // subtitle tracks — fired in parallel with sources(); result attaches late
     subtitles: (mediaId, episodeId = '1-1') =>
       get(`/subtitles/${episodeId}?${new URLSearchParams({ mediaId, v: ENRICH_CACHE_V })}`),
